@@ -1,0 +1,56 @@
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.eggs/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Environment -------------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Datasets (large, licensed separately) -----------------------------------
+ml/datasets/*
+!ml/datasets/README.md
+!ml/datasets/.gitkeep
+ml/data/raw/
+
+# --- Generated manifests / checkpoints / logs --------------------------------
+ml/data/manifests/*.csv
+!ml/data/manifests/.gitkeep
+ml/models/checkpoints/*
+!ml/models/checkpoints/.gitkeep
+ml/models/logs/*
+!ml/models/logs/.gitkeep
+
+# --- Generated reports (per-job artifacts contain user uploads) --------------
+reports/*
+!reports/.gitkeep
+
+# --- Frontend -----------------------------------------------------------------
+node_modules/
+.next/
+out/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- Notebooks ---------------------------------------------------------------
+.ipynb_checkpoints/
+
+# --- OS / editors ------------------------------------------------------------
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

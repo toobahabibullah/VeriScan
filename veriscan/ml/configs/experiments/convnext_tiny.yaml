@@ -1,0 +1,17 @@
+# Stronger experiment: ConvNeXt-Tiny @ 288px.
+# Higher resolution preserves splicing/JPEG-grid artifacts; costs more VRAM.
+extends: ../base.yaml
+
+data:
+  image_size: 288
+
+model:
+  name: convnext_tiny
+  pretrained: true
+  drop_path_rate: 0.2
+
+train:
+  run_name: convnext_tiny_288
+  batch_size: 16          # reduce further if you hit OOM on a free Colab GPU
+  lr: 0.0002
+  epochs: 25

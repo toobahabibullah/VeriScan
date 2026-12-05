@@ -1,0 +1,13 @@
+# Baseline experiment: EfficientNet-B0 @ 224px.
+# Fast enough to iterate on a single Colab/Kaggle GPU.
+extends: ../base.yaml
+
+model:
+  name: efficientnet_b0
+  pretrained: true
+
+train:
+  run_name: efficientnet_b0_224
+  batch_size: 32
+  lr: 0.0003
+  epochs: 20
