@@ -1,12 +1,8 @@
-"""Model loading + single-image inference with Grad-CAM.
-
-The service is process-wide and lazy: the first prediction (or API startup)
-loads the checkpoint. A lock serialises forward passes because Grad-CAM keeps
-per-call state on the model hook.
-"""
+"""Independent model loading and single-image inference for each detector."""
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -17,14 +13,21 @@ from backend.services.limitations import DISCLAIMER, LIMITATIONS
 from ml.config import Config
 from ml.data.image import load_rgb, resize_longest_side
 from ml.data.transforms import build_eval_transform
-from ml.explain.gradcam import GradCAM, resolve_target_layer
+from ml.explain.gradcam import GradCAM, GradCAMError, resolve_target_layer
 from ml.explain.visualize import make_overlay, save_rgb
 from ml.models.factory import CheckpointError, LoadedModel, load_checkpoint
 from ml.utils.device import resolve_device
 
+LOGGER = logging.getLogger("veriscan.inference")
+
+DETECTOR_CLASSES: dict[str, tuple[str, str]] = {
+    "ai_generated": ("real", "ai_generated"),
+    "manipulated": ("authentic", "manipulated"),
+}
+
 
 class ModelNotReadyError(RuntimeError):
-    """No checkpoint is available to serve predictions."""
+    """A detector has no usable checkpoint."""
 
 
 @dataclass(frozen=True)
@@ -34,115 +37,221 @@ class Probability:
 
 
 @dataclass(frozen=True)
-class PredictionOutput:
-    label: str
-    confidence: float
+class DetectorOutput:
+    name: str
+    status: str
+    label: str | None
+    confidence: float | None
+    threshold: float
     probabilities: tuple[Probability, ...]
     top_two: tuple[Probability, ...]
-    heatmap_path: Path
+    heatmap_path: Path | None
+    unavailable_reason: str | None
+    model: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class PredictionOutput:
+    detectors: dict[str, DetectorOutput]
     preview_path: Path
     elapsed_ms: float
 
 
-class InferenceService:
-    def __init__(self, config: Config, *, checkpoint: Path, reports_dir: Path) -> None:
-        self._config = config
-        self._checkpoint = checkpoint
-        self._reports_dir = reports_dir
+class _Detector:
+    def __init__(
+        self,
+        name: str,
+        config: Config,
+        checkpoint: Path,
+        threshold: float,
+    ) -> None:
+        self.name = name
+        self.config = config
+        self.checkpoint = checkpoint
+        self.threshold = threshold
         self.device = resolve_device(config.inference.device)
-        self._loaded: LoadedModel | None = None
-        self._gradcam: GradCAM | None = None
+        self.loaded: LoadedModel | None = None
+        self.gradcam: GradCAM | None = None
+        self.error: str | None = None
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------------ state
+    @property
+    def is_loaded(self) -> bool:
+        return self.loaded is not None
+
+    def load(self) -> None:
+        with self._lock:
+            if self.loaded is not None:
+                return
+            try:
+                loaded = load_checkpoint(self.checkpoint, self.device)
+                expected = DETECTOR_CLASSES[self.name]
+                if loaded.class_names != expected:
+                    raise ModelNotReadyError(
+                        f"{self.name} checkpoint classes must be {list(expected)}, "
+                        f"got {list(loaded.class_names)}"
+                    )
+                layer, layer_name = resolve_target_layer(
+                    loaded.model, self.config.explain.target_layer
+                )
+                gradcam = GradCAM(loaded.model, layer, layer_name)
+            except (CheckpointError, GradCAMError, ModelNotReadyError) as exc:
+                self.error = str(exc)
+                LOGGER.warning("Detector %s unavailable: %s", self.name, exc)
+                return
+
+            self.loaded = loaded
+            self.gradcam = gradcam
+            self.error = None
+
+    def info(self) -> dict[str, Any]:
+        loaded = self.loaded
+        return {
+            "name": loaded.model_name if loaded else self.config.model.name,
+            "checkpoint": str(self.checkpoint),
+            "image_size": loaded.image_size if loaded else self.config.data.image_size,
+            "device": str(self.device),
+            "class_names": list(loaded.class_names) if loaded else list(DETECTOR_CLASSES[self.name]),
+            "loaded": loaded is not None,
+            "status": "loaded" if loaded is not None else "unavailable",
+            "unavailable_reason": None if loaded is not None else self.error,
+            "validation_metrics": loaded.metrics if loaded else None,
+        }
+
+    def predict(self, image_rgb: Any, job_dir: Path) -> DetectorOutput:
+        self.load()
+        model_info = self.info()
+        loaded = self.loaded
+        gradcam = self.gradcam
+        if loaded is None or gradcam is None:
+            return DetectorOutput(
+                name=self.name,
+                status="unavailable",
+                label=None,
+                confidence=None,
+                threshold=self.threshold,
+                probabilities=(),
+                top_two=(),
+                heatmap_path=None,
+                unavailable_reason=self.error or "Detector checkpoint is unavailable.",
+                model=model_info,
+            )
+
+        with self._lock:
+            transform = build_eval_transform(loaded.image_size)
+            tensor = transform(image=image_rgb)["image"].unsqueeze(0).to(self.device)
+            result = gradcam(tensor)
+            preview = resize_longest_side(image_rgb, 1200)
+            overlay = make_overlay(preview, result.heatmap, self.config.explain.alpha)
+            heatmap_path = save_rgb(overlay, job_dir / f"{self.name}_heatmap.png")
+
+        ranked = sorted(
+            (
+                (label, float(result.probabilities[index]))
+                for index, label in enumerate(loaded.class_names)
+            ),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        if len(ranked) != 2:
+            raise RuntimeError(f"Detector {self.name} returned {len(ranked)} class probabilities")
+
+        top_label, top_probability = ranked[0]
+        confidence = round(top_probability, 6)
+        return DetectorOutput(
+            name=self.name,
+            status="loaded",
+            label=top_label if top_probability >= self.threshold else "uncertain",
+            confidence=confidence,
+            threshold=self.threshold,
+            probabilities=tuple(
+                Probability(label=label, probability=round(probability, 6))
+                for label, probability in ranked
+            ),
+            top_two=tuple(
+                Probability(label=label, probability=round(probability, 6))
+                for label, probability in ranked[:2]
+            ),
+            heatmap_path=heatmap_path,
+            unavailable_reason=None,
+            model=model_info,
+        )
+
+    def shutdown(self) -> None:
+        with self._lock:
+            if self.gradcam is not None:
+                self.gradcam.close()
+            self.gradcam = None
+            self.loaded = None
+
+
+class InferenceService:
+    """Process-wide registry for the AI-generated and manipulated detectors."""
+
+    def __init__(
+        self,
+        configs: dict[str, Config],
+        *,
+        checkpoints: dict[str, Path],
+        thresholds: dict[str, float],
+        reports_dir: Path,
+    ) -> None:
+        expected_detectors = set(DETECTOR_CLASSES)
+        if (
+            set(configs) != expected_detectors
+            or set(checkpoints) != expected_detectors
+            or set(thresholds) != expected_detectors
+        ):
+            raise ValueError(
+                f"Detector configs, checkpoints, and thresholds must be {list(DETECTOR_CLASSES)}"
+            )
+        if any(not 0.0 <= threshold <= 1.0 for threshold in thresholds.values()):
+            raise ValueError("Detector thresholds must be in [0, 1]")
+        self._detectors = {
+            name: _Detector(name, configs[name], checkpoints[name], thresholds[name])
+            for name in DETECTOR_CLASSES
+        }
+        self._reports_dir = reports_dir
+
     @property
     def reports_dir(self) -> Path:
         self._reports_dir.mkdir(parents=True, exist_ok=True)
         return self._reports_dir
 
     @property
-    def checkpoint_path(self) -> Path:
-        return self._checkpoint
+    def device(self) -> str:
+        return str(next(iter(self._detectors.values())).device)
 
     @property
     def max_upload_bytes(self) -> int:
-        return self._config.inference.max_upload_mb * 1024 * 1024
+        return min(
+            detector.config.inference.max_upload_mb
+            for detector in self._detectors.values()
+        ) * 1024 * 1024
 
     @property
     def is_loaded(self) -> bool:
-        return self._loaded is not None
+        return any(detector.is_loaded for detector in self._detectors.values())
 
-    def load(self) -> LoadedModel:
-        with self._lock:
-            return self._load_locked()
+    def load(self) -> dict[str, dict[str, Any]]:
+        for detector in self._detectors.values():
+            detector.load()
+        return self.info()
 
-    def _load_locked(self) -> LoadedModel:
-        if self._loaded is not None:
-            return self._loaded
-        try:
-            loaded = load_checkpoint(self._checkpoint, self.device)
-            layer, layer_name = resolve_target_layer(
-                loaded.model, self._config.explain.target_layer
-            )
-        except CheckpointError as exc:
-            raise ModelNotReadyError(str(exc)) from exc
+    def info(self) -> dict[str, dict[str, Any]]:
+        return {name: detector.info() for name, detector in self._detectors.items()}
 
-        self._gradcam = GradCAM(loaded.model, layer, layer_name)
-        self._loaded = loaded
-        return loaded
-
-    def info(self) -> dict[str, Any]:
-        loaded = self._loaded
-        return {
-            "name": loaded.model_name if loaded else self._config.model.name,
-            "checkpoint": str(self._checkpoint),
-            "image_size": loaded.image_size if loaded else self._config.data.image_size,
-            "device": str(self.device),
-            "class_names": list(loaded.class_names) if loaded else list(self._config.data.class_names),
-            "loaded": loaded is not None,
-            "validation_metrics": loaded.metrics if loaded else None,
-        }
-
-    # -------------------------------------------------------------- inference
     def predict(self, image_path: Path, job_dir: Path) -> PredictionOutput:
         started = time.perf_counter()
-
-        with self._lock:
-            loaded = self._load_locked()
-            gradcam = self._gradcam
-            if gradcam is None:  # defensive; _load_locked always sets it
-                raise ModelNotReadyError("Grad-CAM layer was not initialised")
-
-            image_rgb = load_rgb(image_path)
-            transform = build_eval_transform(loaded.image_size)
-            tensor = transform(image=image_rgb)["image"].unsqueeze(0).to(self.device)
-
-            result = gradcam(tensor)
-            probabilities = result.probabilities
-
-            # Keep artifacts reasonably sized: 1200px is plenty for UI + PDF.
-            preview = resize_longest_side(image_rgb, 1200)
-            overlay = make_overlay(preview, result.heatmap, self._config.explain.alpha)
-            heatmap_path = save_rgb(overlay, job_dir / "heatmap.png")
-            preview_path = save_rgb(preview, job_dir / "preview.png")
-
-        ranked = sorted(
-            (
-                Probability(label=label, probability=round(float(probabilities[index]), 6))
-                for index, label in enumerate(loaded.class_names)
-            ),
-            key=lambda item: item.probability,
-            reverse=True,
-        )
-        if not ranked:
-            raise RuntimeError("Model returned no class probabilities")
-
+        image_rgb = load_rgb(image_path)
+        preview = resize_longest_side(image_rgb, 1200)
+        preview_path = save_rgb(preview, job_dir / "preview.png")
+        results = {
+            name: detector.predict(image_rgb, job_dir)
+            for name, detector in self._detectors.items()
+        }
         return PredictionOutput(
-            label=ranked[0].label,
-            confidence=ranked[0].probability,
-            probabilities=tuple(ranked),
-            top_two=tuple(ranked[:2]),
-            heatmap_path=heatmap_path,
+            detectors=results,
             preview_path=preview_path,
             elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
         )
@@ -155,18 +264,17 @@ class InferenceService:
     def disclaimer() -> str:
         return DISCLAIMER
 
-    def model_summary(self) -> dict[str, Any]:
+    def model_summary(self) -> dict[str, dict[str, Any]]:
         return self.info()
 
     def shutdown(self) -> None:
-        with self._lock:
-            if self._gradcam is not None:
-                self._gradcam.close()
-                self._gradcam = None
-            self._loaded = None
+        for detector in self._detectors.values():
+            detector.shutdown()
 
 
 __all__ = [
+    "DETECTOR_CLASSES",
+    "DetectorOutput",
     "InferenceService",
     "ModelNotReadyError",
     "PredictionOutput",

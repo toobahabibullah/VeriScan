@@ -23,6 +23,10 @@ REQUIRED_COLUMNS = ("path", "label", "split", "group_id")
 OPTIONAL_COLUMNS = ("source",)
 VALID_SPLITS = ("train", "val", "test")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+CLASS_FOLDER_ALIASES = {
+    "ai_generated": ("FAKE",),
+    "real": ("REAL",),
+}
 
 
 class ManifestError(ValueError):
@@ -186,10 +190,9 @@ def build_manifest(
         raise ManifestError(f"data_root does not exist: {root}")
 
     explicit_splits = [
-        split
-        for split in VALID_SPLITS
+        split for split in VALID_SPLITS
         if (root / split).is_dir()
-        and all((root / split / label).is_dir() for label in class_names)
+        and all(_class_directory(root / split, label) is not None for label in class_names)
     ]
     if "train" in explicit_splits and any(
         split in explicit_splits for split in ("val", "test")
@@ -206,10 +209,10 @@ def build_manifest(
 
     records: list[ManifestRecord] = []
     for label in class_names:
-        class_dir = root / label
-        if not class_dir.is_dir():
+        class_dir = _class_directory(root, label)
+        if class_dir is None:
             raise ManifestError(
-                f"Missing class folder: {class_dir}. Expected one folder per class: "
+                f"Missing class folder for {label!r} under {root}. Expected one folder per class: "
                 f"{', '.join(class_names)}"
             )
 
@@ -251,6 +254,16 @@ def build_manifest(
     return assigned
 
 
+def _class_directory(parent: Path, label: str) -> Path | None:
+    candidates = (label, *CLASS_FOLDER_ALIASES.get(label, ()))
+    existing = {
+        child.name: child
+        for child in parent.iterdir()
+        if child.is_dir()
+    }
+    return next((existing[name] for name in candidates if name in existing), None)
+
+
 def _build_split_first_manifest(
     root: Path,
     output_csv: str | Path,
@@ -266,7 +279,9 @@ def _build_split_first_manifest(
     }
     for split in explicit_splits:
         for label in class_names:
-            class_dir = root / split / label
+            class_dir = _class_directory(root / split, label)
+            if class_dir is None:
+                raise ManifestError(f"Missing class folder for {label!r} under {root / split}")
             files = sorted(
                 file
                 for file in class_dir.rglob("*")

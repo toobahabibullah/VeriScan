@@ -4,10 +4,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import UploadPanel from "@/components/UploadPanel";
 import ResultView from "@/components/ResultView";
 import { predict } from "@/lib/api";
-import { displayLabel } from "@/lib/labels";
 import type { PredictionResponse } from "@/lib/types";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const ACCEPTED_IMAGE_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/bmp",
+  "image/tiff",
+]);
 
 export default function ScanWorkspace() {
   const [file, setFile] = useState<File | null>(null);
@@ -26,8 +32,9 @@ export default function ScanWorkspace() {
   }, []);
 
   const selectFile = useCallback((next: File) => {
-    if (!next.type.startsWith("image/")) {
-      setError("Please choose an image file (JPEG, PNG, WEBP, BMP or TIFF).");
+    const isTiffExtension = /\.(tif|tiff)$/i.test(next.name);
+    if (!ACCEPTED_IMAGE_TYPES.has(next.type) && !isTiffExtension) {
+      setError("Please choose a JPEG, PNG, WEBP, BMP or TIFF image.");
       return;
     }
     if (next.size > MAX_UPLOAD_BYTES) {
@@ -131,12 +138,12 @@ function EmptyState() {
           How it works
         </p>
         <h2 className="mt-2 text-xl font-semibold text-white">
-          Three signals, one screening estimate
+          Two independent detectors
         </h2>
         <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-400">
-          Upload an image to classify it as authentic-like, AI-generated or manipulated.
-          You get per-class probabilities, a Grad-CAM heatmap, a metadata summary and a
-          downloadable PDF that repeats the limitations.
+          Upload an image to run a CIFAKE-trained AI-generated detector and a CASIA 2.0-trained
+          manipulation detector. Each returns its own probabilities and Grad-CAM heatmap,
+          alongside metadata and a downloadable report.
         </p>
       </div>
 
@@ -145,12 +152,12 @@ function EmptyState() {
           {
             step: "01",
             title: "CNN classifier",
-            body: "A timm backbone fine-tuned on your dataset outputs three class probabilities.",
+            body: "CIFAKE-trained model distinguishes real from AI-generated images.",
           },
           {
             step: "02",
             title: "Grad-CAM",
-            body: "Gradient-weighted feature maps show which regions influenced the estimate.",
+            body: "Each detector has its own heatmap showing influential image regions.",
           },
           {
             step: "03",
@@ -170,12 +177,15 @@ function EmptyState() {
       </ol>
 
       <div className="flex flex-wrap gap-2 text-[11px]">
-        {["authentic", "ai_generated", "manipulated"].map((label) => (
+        {[
+          ["AI-generated detector", "real / AI-generated"],
+          ["Manipulation detector", "authentic / manipulated"],
+        ].map(([detector, classes]) => (
           <span
-            key={label}
+            key={detector}
             className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-slate-400"
           >
-            {displayLabel(label)}
+            {detector}: {classes}
           </span>
         ))}
       </div>

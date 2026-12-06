@@ -1,0 +1,21 @@
+# CNN for CIFAKE's native 32x32 images; labels expose the detector vocabulary.
+extends: ../base.yaml
+
+paths:
+  data_root: ml/data/raw/cifake
+  manifest: ml/data/manifests/cifake.csv
+
+data:
+  image_size: 32
+  class_names: [real, ai_generated]
+  val_fraction: 0.15
+  num_workers: 0
+  pin_memory: false
+
+model:
+  name: efficientnet_b0
+  pretrained: false
+
+train:
+  run_name: cifake_efficientnet_b0
+  batch_size: 64

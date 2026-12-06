@@ -36,9 +36,11 @@ MUTED = colors.HexColor("#64748b")
 LINE = colors.HexColor("#e2e8f0")
 SOFT = colors.HexColor("#f8fafc")
 VERDICT_COLORS = {
+    "real": colors.HexColor("#047857"),
     "authentic": colors.HexColor("#047857"),
     "ai_generated": colors.HexColor("#6d28d9"),
     "manipulated": colors.HexColor("#b45309"),
+    "uncertain": colors.HexColor("#b45309"),
 }
 
 
@@ -47,13 +49,9 @@ class ReportData:
     job_id: str
     created_at: str
     filename: str
-    label: str
-    confidence: float
-    probabilities: list[tuple[str, float]]
+    detectors: dict[str, dict[str, Any]]
     preview_path: Path
-    heatmap_path: Path
     metadata: dict[str, Any]
-    model: dict[str, Any]
     limitations: list[str]
     disclaimer: str
 
@@ -85,32 +83,15 @@ def build_report(data: ReportData, output_path: str | Path) -> Path:
     story.append(HRFlowable(width="100%", thickness=1, color=LINE))
     story.append(Spacer(1, 4 * mm))
 
-    verdict_style = ParagraphStyle(
-        "Verdict",
-        parent=styles["Body"],
-        fontName="Helvetica-Bold",
-        fontSize=15,
-        leading=18,
-        textColor=VERDICT_COLORS.get(data.label, INK),
-    )
-
     summary_rows = [
         [_label("Job ID", styles), Paragraph(escape(data.job_id), styles["Mono"])],
         [_label("Generated (UTC)", styles), Paragraph(escape(_pretty_time(data.created_at)), styles["Body"])],
         [_label("Submitted file", styles), Paragraph(escape(data.filename), styles["Body"])],
         [_label("SHA-256", styles), Paragraph(escape(_sha_from_metadata(data.metadata)), styles["Mono"])],
         [
-            _label("Screening result", styles),
-            Paragraph(
-                f"{escape(display_label(data.label))}  ·  "
-                f"{data.confidence * 100:.1f}% model confidence",
-                verdict_style,
-            ),
-        ],
-        [
             _label("Scope", styles),
             Paragraph(
-                "Likelihood estimate from a trained classifier. This is not proof of "
+                "Two independent likelihood estimates from trained classifiers. These are not proof of "
                 "authenticity, origin or tampering.",
                 styles["Small"],
             ),
@@ -119,60 +100,118 @@ def build_report(data: ReportData, output_path: str | Path) -> Path:
     story.append(_info_table(summary_rows, content_width))
     story.append(Spacer(1, 5 * mm))
 
-    # ----------------------------------------------------------- probability
-    story.append(Paragraph("Probability distribution", styles["H2"]))
-    probability_rows = [[
-        Paragraph("<b>Class</b>", styles["Body"]),
-        Paragraph("<b>Probability</b>", styles["Body"]),
-        Paragraph("<b>Visual bar</b>", styles["Body"]),
-    ]]
-    for label, probability in data.probabilities:
-        bars = "#" * max(1, round(probability * 24)) if probability > 0.005 else "·"
-        probability_rows.append([
-            Paragraph(escape(display_label(label)), styles["Body"]),
-            Paragraph(f"{probability * 100:.1f}%", styles["Body"]),
-            Paragraph(f'<font color="#2563eb">{bars}</font>', styles["Bar"]),
-        ])
-    probability_table = Table(probability_rows, colWidths=[45 * mm, 28 * mm, content_width - 73 * mm])
-    probability_table.setStyle(
-        TableStyle([
+    # ------------------------------------------------------- detector outputs
+    story.append(Paragraph("Independent detector results", styles["H2"]))
+    heatmap_entries: list[tuple[str, Path | None]] = [
+        ("Original (preview)", data.preview_path)
+    ]
+    detector_titles = {
+        "ai_generated": "AI-generated detector (CIFAKE)",
+        "manipulated": "Manipulation detector (CASIA 2.0)",
+    }
+    for detector_name, detector in data.detectors.items():
+        story.append(Paragraph(
+            escape(detector_titles.get(detector_name, detector_name.replace("_", " ").title())),
+            styles["H3"],
+        ))
+        if detector.get("status") != "loaded":
+            story.append(Paragraph(
+                f"Unavailable: {escape(str(detector.get('unavailable_reason') or 'Checkpoint unavailable.'))}",
+                styles["Small"],
+            ))
+            story.append(Spacer(1, 2 * mm))
+            continue
+
+        confidence = float(detector["confidence"])
+        verdict_style = ParagraphStyle(
+            f"Verdict-{detector_name}",
+            parent=styles["Body"],
+            fontName="Helvetica-Bold",
+            fontSize=12,
+            leading=15,
+            textColor=VERDICT_COLORS.get(str(detector["label"]), INK),
+        )
+        story.append(Paragraph(
+            f"{escape(display_label(str(detector['label'])))}  ·  "
+            f"{confidence * 100:.1f}% top-class confidence"
+            + (
+                f" (below {float(detector['threshold']) * 100:.0f}% decision threshold)"
+                if detector["label"] == "uncertain"
+                else ""
+            ),
+            verdict_style,
+        ))
+
+        probability_rows = [[
+            Paragraph("<b>Class</b>", styles["Body"]),
+            Paragraph("<b>Probability</b>", styles["Body"]),
+            Paragraph("<b>Visual bar</b>", styles["Body"]),
+        ]]
+        for item in detector.get("probabilities", []):
+            label = str(item["label"])
+            probability = float(item["probability"])
+            bars = "#" * max(1, round(probability * 24)) if probability > 0.005 else "·"
+            probability_rows.append([
+                Paragraph(escape(display_label(label)), styles["Body"]),
+                Paragraph(f"{probability * 100:.1f}%", styles["Body"]),
+                Paragraph(f'<font color="#2563eb">{bars}</font>', styles["Bar"]),
+            ])
+        probability_table = Table(
+            probability_rows,
+            colWidths=[45 * mm, 28 * mm, content_width - 73 * mm],
+        )
+        probability_table.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), SOFT),
             ("LINEBELOW", (0, 0), (-1, 0), 0.5, LINE),
             ("LINEBELOW", (0, 1), (-1, -1), 0.3, LINE),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 3),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ])
-    )
-    story.append(probability_table)
-    story.append(Spacer(1, 5 * mm))
+        ]))
+        story.append(probability_table)
+        model_info = detector.get("model") or {}
+        story.append(_model_context_table(model_info, content_width, styles))
+        if model_info.get("validation_metrics"):
+            story.append(Paragraph(
+                "Validation metrics describe that detector's training dataset split only; "
+                "they do not guarantee accuracy on this upload or unseen sources.",
+                styles["Small"],
+            ))
+        heatmap_entries.append((
+            f"{detector_titles.get(detector_name, detector_name)} Grad-CAM",
+            detector.get("heatmap_path"),
+        ))
+        story.append(Spacer(1, 3 * mm))
 
     # -------------------------------------------------------------- visuals
-    story.append(Paragraph("Visual explanation (Grad-CAM)", styles["H2"]))
+    story.append(Paragraph("Visual explanations (Grad-CAM)", styles["H2"]))
     story.append(Paragraph(
-        "The heatmap marks image regions that most influenced the predicted class. "
-        "It is coarse and model-dependent; it is not a tampering mask.",
+        "Each heatmap marks regions that influenced its detector's prediction. "
+        "They are coarse, model-dependent explanations, not tampering masks.",
         styles["Small"],
     ))
     story.append(Spacer(1, 2 * mm))
-    image_cells = []
-    for title, path in (("Original (preview)", data.preview_path), ("Grad-CAM overlay", data.heatmap_path)):
-        image = _scaled_image(path, max_width=78 * mm, max_height=64 * mm)
-        image_cells.append([Paragraph(escape(title), styles["Caption"]), image] if image else [Paragraph(escape(title), styles["Caption"])])
-    if len(image_cells) == 2 and all(len(cell) == 2 for cell in image_cells):
-        visual_table = Table(
-            [[image_cells[0][0], image_cells[1][0]], [image_cells[0][1], image_cells[1][1]]],
-            colWidths=[content_width / 2, content_width / 2],
-        )
-        visual_table.setStyle(TableStyle([
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-        ]))
-        story.append(visual_table)
-    else:
-        for cell in image_cells:
-            story.extend(cell)
+    visual_rows: list[list[Any]] = []
+    image_cells: list[list[Any]] = []
+    for title, path in heatmap_entries:
+        image = _scaled_image(path, max_width=78 * mm, max_height=58 * mm) if path else None
+        image_cells.append([
+            Paragraph(escape(title), styles["Caption"]),
+            image or Paragraph("Unavailable", styles["Small"]),
+        ])
+    for index in range(0, len(image_cells), 2):
+        row = image_cells[index:index + 2]
+        if len(row) == 1:
+            row.append([Paragraph("", styles["Caption"]), Paragraph("", styles["Small"])])
+        visual_rows.append([row[0][0], row[1][0]])
+        visual_rows.append([row[0][1], row[1][1]])
+    visual_table = Table(visual_rows, colWidths=[content_width / 2, content_width / 2])
+    visual_table.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+    ]))
+    story.append(visual_table)
     story.append(Spacer(1, 5 * mm))
 
     # ------------------------------------------------------------- metadata
@@ -231,39 +270,6 @@ def build_report(data: ReportData, output_path: str | Path) -> Path:
         story.append(Spacer(1, 3 * mm))
         for observation in observations:
             story.append(Paragraph(f"• {escape(str(observation))}", styles["Small"]))
-
-    # ---------------------------------------------------------------- model
-    story.append(Spacer(1, 5 * mm))
-    story.append(Paragraph("Model and validation context", styles["H2"]))
-    model = data.model
-    metrics = model.get("validation_metrics") or {}
-    model_rows = [
-        ("Backbone", str(model.get("name", "unknown"))),
-        ("Input resolution", f"{model.get('image_size', '?')} px"),
-        ("Device", str(model.get("device", "unknown"))),
-        ("Checkpoint", Path(str(model.get("checkpoint", ""))).name),
-    ]
-    if metrics.get("macro_f1") is not None:
-        model_rows.append(("Validation macro-F1 (training dataset)", f"{float(metrics['macro_f1']):.4f}"))
-    if metrics.get("accuracy") is not None:
-        model_rows.append(("Validation accuracy (training dataset)", f"{float(metrics['accuracy']):.4f}"))
-    model_table = Table(
-        [[Paragraph(f"<b>{escape(label)}</b>", styles["Small"]), Paragraph(escape(value), styles["Small"])] for label, value in model_rows],
-        colWidths=[58 * mm, content_width - 58 * mm],
-    )
-    model_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (0, -1), SOFT),
-        ("GRID", (0, 0), (-1, -1), 0.3, LINE),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-    ]))
-    story.append(model_table)
-    if metrics:
-        story.append(Spacer(1, 2 * mm))
-        story.append(Paragraph(
-            "Validation numbers describe the training dataset split only. They are not a "
-            "guarantee of accuracy on this uploaded file or on unseen sources.",
-            styles["Small"],
-        ))
 
     # ---------------------------------------------------------- limitations
     story.append(Spacer(1, 6 * mm))
@@ -353,6 +359,40 @@ def _info_table(rows: list[list[Any]], width: float) -> Table:
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
         ("LEFTPADDING", (0, 0), (0, -1), 0),
+    ]))
+    return table
+
+
+def _model_context_table(
+    model: dict[str, Any],
+    width: float,
+    styles: dict[str, ParagraphStyle],
+) -> Table:
+    metrics = model.get("validation_metrics") or {}
+    rows = [
+        ("Backbone", str(model.get("name", "unknown"))),
+        ("Input resolution", f"{model.get('image_size', '?')} px"),
+        ("Device", str(model.get("device", "unknown"))),
+        ("Checkpoint", Path(str(model.get("checkpoint", ""))).name),
+    ]
+    if metrics.get("macro_f1") is not None:
+        rows.append(("Validation macro-F1", f"{float(metrics['macro_f1']):.4f}"))
+    if metrics.get("accuracy") is not None:
+        rows.append(("Validation accuracy", f"{float(metrics['accuracy']):.4f}"))
+    table = Table(
+        [
+            [
+                Paragraph(f"<b>{escape(label)}</b>", styles["Small"]),
+                Paragraph(escape(value), styles["Small"]),
+            ]
+            for label, value in rows
+        ],
+        colWidths=[42 * mm, width - 42 * mm],
+    )
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), SOFT),
+        ("GRID", (0, 0), (-1, -1), 0.3, LINE),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
     ]))
     return table
 

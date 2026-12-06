@@ -16,13 +16,12 @@ function basename(path: string): string {
 
 export default function MetadataPanel({
   metadata,
-  model,
+  models,
 }: {
   metadata: MetadataSummary;
-  model: ModelSummary;
+  models: Record<string, ModelSummary>;
 }) {
   const exifEntries = Object.entries(metadata.exif);
-  const metrics = model.validation_metrics;
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
@@ -100,29 +99,34 @@ export default function MetadataPanel({
       </section>
 
       <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5">
-        <h3 className="text-sm font-semibold text-white">Model context</h3>
-        <dl className="mt-4 space-y-2 text-xs">
-          <Item label="Backbone" value={model.name} />
-          <Item label="Input" value={`${model.image_size} px`} />
-          <Item label="Device" value={model.device} />
-          <Item label="Checkpoint" value={basename(model.checkpoint)} mono />
-        </dl>
-
-        {metrics?.macro_f1 !== undefined ? (
-          <div className="mt-4 rounded-lg border border-white/10 bg-black/20 p-3">
-            <p className="text-[10px] uppercase tracking-wider text-slate-500">
-              Training validation macro-F1
-            </p>
-            <p className="mt-1 text-2xl font-semibold text-white">
-              {(metrics.macro_f1 * 100).toFixed(1)}
-              <span className="text-sm font-normal text-slate-500">%</span>
-            </p>
-            <p className="mt-1 text-[10px] leading-relaxed text-slate-600">
-              Measured on the training dataset&apos;s validation split — not on this upload,
-              and not a generalisation guarantee.
-            </p>
-          </div>
-        ) : null}
+        <h3 className="text-sm font-semibold text-white">Detector model context</h3>
+        <div className="mt-4 space-y-5">
+          {Object.entries(models).map(([name, model]) => (
+            <div key={name} className="border-b border-white/10 pb-4 last:border-0 last:pb-0">
+              <p className="text-[10px] uppercase tracking-wider text-slate-500">
+                {name.replace(/_/g, " ")} · {model.status}
+              </p>
+              <dl className="mt-2 space-y-2 text-xs">
+                <Item label="Backbone" value={model.name} />
+                <Item label="Input" value={`${model.image_size} px`} />
+                <Item label="Device" value={model.device} />
+                <Item label="Checkpoint" value={basename(model.checkpoint)} mono />
+              </dl>
+              {model.unavailable_reason ? (
+                <p className="mt-2 break-words text-[10px] text-amber-200/70">
+                  {model.unavailable_reason}
+                </p>
+              ) : null}
+              {model.validation_metrics?.macro_f1 !== undefined ? (
+                <p className="mt-2 text-[10px] text-slate-500">
+                  Training validation macro-F1:{" "}
+                  {(model.validation_metrics.macro_f1 * 100).toFixed(1)}%; not a guarantee on
+                  this upload or unseen sources.
+                </p>
+              ) : null}
+            </div>
+          ))}
+        </div>
 
         <p className="mt-4 text-[10px] leading-relaxed text-slate-600">
           All detection runs on models trained for this project. No third-party or paid

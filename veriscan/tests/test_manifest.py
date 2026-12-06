@@ -81,6 +81,31 @@ def test_build_manifest_preserves_split_first_layout(tmp_path: Path) -> None:
     )
 
 
+def test_cifake_source_folders_map_to_detector_labels(tmp_path: Path) -> None:
+    data_root = tmp_path / "cifake"
+    for split in ("train", "test"):
+        for folder_name in ("FAKE", "REAL"):
+            class_dir = data_root / split / folder_name
+            class_dir.mkdir(parents=True)
+            for index in range(4):
+                Image.new("RGB", (8, 8), color=(index, 64, 128)).save(
+                    class_dir / f"{index}.png"
+                )
+    labels = ["real", "ai_generated"]
+
+    records = build_manifest(data_root, tmp_path / "cifake.csv", labels, val_fraction=0)
+    loaded = load_manifest(tmp_path / "cifake.csv", labels)
+
+    assert {record.label for record in loaded} == set(labels)
+    assert {
+        record.label for record in loaded if "/FAKE/" in f"/{record.path}"
+    } == {"ai_generated"}
+    assert {
+        record.label for record in loaded if "/REAL/" in f"/{record.path}"
+    } == {"real"}
+    assert len(records) == 16
+
+
 def test_duplicate_paths_rejected(tmp_path: Path) -> None:
     manifest = tmp_path / "dupes.csv"
     manifest.write_text(

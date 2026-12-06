@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 DISPLAY_LABELS = {
+    "real": "Real",
     "authentic": "Authentic",
     "ai_generated": "AI-generated",
     "manipulated": "Manipulated",
+    "uncertain": "Uncertain",
 }
 
 

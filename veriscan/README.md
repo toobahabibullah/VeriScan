@@ -1,8 +1,9 @@
 # VeriScan AI
 
-An image-forensics screening app: upload a photo and get a three-class estimate
-(**authentic-like / AI-generated / manipulated**), a confidence distribution, a
-Grad-CAM heatmap, a metadata summary and a downloadable PDF report.
+An image-forensics screening app: upload a photo and run two independent
+detectors — **real / AI-generated** (CIFAKE) and **authentic / manipulated**
+(CASIA 2.0) — each with its own probabilities and Grad-CAM heatmap, plus
+metadata and a downloadable PDF report.
 
 Built for an ANN & Deep Learning course project. **All detection comes from
 models trained in this repository** — no paid AI APIs, no third-party classifier
@@ -10,7 +11,7 @@ endpoints.
 
 > **This is a screening tool, not a forensic verdict.** A prediction is a
 > probabilistic pattern match against the training data. It does not prove that
-> an image is authentic, AI-generated or manipulated. Every surface of the app
+> an image is real, AI-generated or manipulated. Every surface of the app
 > (API response, UI, PDF) repeats this limitation.
 
 ---
@@ -37,10 +38,12 @@ endpoints.
 
 ```
                  ┌──────────────────────────────┐
- image upload →  │ Albumentations preprocessing │ → timm CNN (fine-tuned)
-                 └──────────────────────────────┘            │
-                                                             ├─ softmax → 3 probabilities
-                                                             └─ Grad-CAM hook → heatmap
+ image upload →  │ Shared image + metadata read │
+                 └──────────────────────────────┘
+                      │                   │
+       CIFAKE detector│                   │CASIA 2.0 detector
+      real / AI-made  ▼                   ▼ authentic / manipulated
+              probabilities + CAM   probabilities + CAM
  image file  →   PIL EXIF/XMP/text analysis → weak metadata indicators
                                                              │
                      FastAPI job store ← prediction + heatmap + metadata
@@ -48,17 +51,16 @@ endpoints.
                                      Next.js UI ← JSON + PNG + PDF report
 ```
 
-Classes are fixed by `data.class_names` and must keep the same order across
-training, checkpoints and inference:
+Each checkpoint has its own binary `data.class_names` order, fixed across
+training and inference:
 
-| Index | Label | Meaning |
+| Detector | Dataset | Classes |
 | --- | --- | --- |
-| 0 | `authentic` | Camera/edited photo with no generation or manipulation cues the model learned |
-| 1 | `ai_generated` | Fully synthetic content (diffusion/GAN generators) |
-| 2 | `manipulated` | Real image with inserted/removed/altered regions (splicing, copy-move, inpainting) |
+| `ai_generated` | CIFAKE | `real`, `ai_generated` |
+| `manipulated` | CASIA 2.0 | `authentic`, `manipulated` |
 
-The classes overlap in reality (an AI image can also be edited). Treat the
-output as three competing hypotheses, not three exclusive truths.
+These are separate estimates, not mutually exclusive outcomes; an image may
+be AI-generated and manipulated.
 
 ---
 
@@ -141,31 +143,39 @@ For a CUDA build, follow <https://pytorch.org/get-started/locally/> first, then
 
 ### 2. Add data and build a manifest
 
-Put images in one folder per class (details and dataset suggestions in
-[`ml/datasets/README.md`](ml/datasets/README.md)):
+Prepare CIFAKE and CASIA 2.0 data (see
+[`ml/datasets/README.md`](ml/datasets/README.md)), then build a manifest for
+each detector:
 
 ```
-ml/datasets/
-├── authentic/
-├── ai_generated/
-└── manipulated/
+ml/data/raw/cifake/
+├── train/FAKE/
+├── train/REAL/
+└── test/{FAKE,REAL}/
+
+ml/data/raw/casia2/CASIA2/
+├── Au/
+└── Tp/
 ```
 
-Then generate a grouped, stratified split:
+The CIFAKE builder maps source folders `FAKE`/`REAL` to the detector labels
+`ai_generated`/`real`; the CASIA builder writes `authentic`/`manipulated`.
 
 ```bash
 python -m ml.data.build_manifest \
-  --config ml/configs/experiments/efficientnet_b0.yaml
+  --config ml/configs/experiments/cifake_efficientnet_b0.yaml
+python -m ml.data.build_casia_manifest \
+  --config ml/configs/experiments/casia2_cnn.yaml
 ```
 
-This writes `ml/data/manifests/dataset.csv` with `path,label,split,group_id,source`.
-It prints per-split/per-class counts and warns about group leakage.
+Both commands write the manifests expected by their corresponding training
+config and print per-split/per-class counts.
 
 ### 3. Train
 
 ```bash
-python -m ml.train.train \
-  --config ml/configs/experiments/efficientnet_b0.yaml
+python -m ml.train.train --config ml/configs/experiments/cifake_efficientnet_b0.yaml
+python -m ml.train.train --config ml/configs/experiments/casia2_cnn.yaml
 ```
 
 Artifacts land in `ml/models/checkpoints/<run_name>/`:
@@ -195,11 +205,12 @@ uvicorn backend.app.main:app --reload --port 8000
 - Swagger UI: <http://localhost:8000/docs>
 - Health: <http://localhost:8000/api/v1/health>
 
-If you trained a different run name, point the API at it:
+The API reads the detector-specific default paths from those configs. Override
+either independently when needed:
 
 ```bash
-VERISCAN_CONFIG_PATH=ml/configs/experiments/convnext_tiny.yaml \
-VERISCAN_CHECKPOINT=ml/models/checkpoints/convnext_tiny_288/best.pt \
+VERISCAN_AI_CHECKPOINT=ml/models/checkpoints/cifake_efficientnet_b0/best.pt \
+VERISCAN_MANIP_CHECKPOINT=ml/models/checkpoints/casia2_cnn/best.pt \
 uvicorn backend.app.main:app --reload --port 8000
 ```
 
@@ -233,11 +244,10 @@ Datasets are **not** included. Use public research sets and check each license
 before redistributing. Suggested starting points (mix generators and cameras;
 do not rely on one source):
 
-| Class | Suggested public sources | Notes |
+| Detector class | Dataset | Notes |
 | --- | --- | --- |
-| `authentic` | COCO 2017, RAISE, Unsplash (license), your own camera photos | Prefer diverse cameras, resolutions and JPEG qualities |
-| `ai_generated` | GenImage (SD/Midjourney/ADM/BigGAN), DiffusionDB, CIFAKE | CIFAKE is 32×32 — upsampling destroys forensic cues; use it only for a pipeline test |
-| `manipulated` | CASIA v2.0, IMD2020, DEFACTO | Splicing/copy-move/inpainting; keep original+mask pairs in the same split |
+| `real` / `ai_generated` | CIFAKE | The detector consumes CIFAKE's native 32×32 images |
+| `authentic` / `manipulated` | CASIA v2.0 | Splicing/copy-move/inpainting; group source/manipulation pairs in one split |
 
 Practical recommendations:
 
@@ -302,7 +312,7 @@ Key settings:
 | Key | Default | Notes |
 | --- | --- | --- |
 | `data.image_size` | 224 | Training/eval resolution; checkpoints store it |
-| `data.class_names` | 3 classes | Order defines class indices — never reorder after training |
+| `data.class_names` | `real`, `ai_generated` by default | Detector experiment configs provide their own binary classes |
 | `data.val_fraction` / `test_fraction` | 0.15 / 0.15 | Used only by the manifest builder |
 | `model.name` | `efficientnet_b0` | Any timm CNN |
 | `model.pretrained` | `true` | ImageNet transfer learning |
@@ -311,20 +321,25 @@ Key settings:
 | `train.class_weights` | `balanced` | Inverse-frequency CE weights |
 | `train.amp` | `true` | fp16 autocast on CUDA only |
 | `explain.alpha` | 0.45 | Heatmap blend strength |
-| `inference.checkpoint` | `null` | Defaults to `<checkpoints>/<run_name>/best.pt` |
 | `inference.device` | `auto` | `auto`, `cpu`, `cuda`, `mps` |
 
-The backend reads the same config plus environment overrides
-(`VERISCAN_CONFIG_PATH`, `VERISCAN_CHECKPOINT`, `VERISCAN_REPORTS_DIR`,
-`VERISCAN_CORS_ORIGINS`, `VERISCAN_LOG_LEVEL`).
+The backend uses separate configs/checkpoints and accepts
+`VERISCAN_AI_CONFIG_PATH`, `VERISCAN_AI_CHECKPOINT`,
+`VERISCAN_MANIP_CONFIG_PATH`, and `VERISCAN_MANIP_CHECKPOINT`, plus
+`VERISCAN_REPORTS_DIR`, `VERISCAN_CORS_ORIGINS`, and `VERISCAN_LOG_LEVEL`.
+Each detector's decision threshold defaults to `0.70` and can be set with
+`VERISCAN_AI_THRESHOLD` or `VERISCAN_MANIP_THRESHOLD` (values from 0 to 1).
+Below the threshold, that detector returns `label: "uncertain"` while preserving
+its class probabilities and top-class confidence.
 
 ---
 
 ## Training and evaluation
 
-Default recipe (`efficientnet_b0`, 224 px, 20 epochs):
+The CIFAKE and CASIA 2.0 detectors are trained independently from their
+corresponding experiment configs. Each produces a binary classifier checkpoint.
 
-- ImageNet-pretrained timm backbone + fresh 3-way head.
+- A separate binary timm classifier for each detector.
 - AdamW with no weight decay on biases/norms, linear warmup + cosine decay.
 - Label smoothing 0.05, balanced class weights, gradient clipping, AMP.
 - Model selection and early stopping on **validation macro-F1**.
@@ -360,12 +375,12 @@ Base path: `/api/v1`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/health` | Liveness, model-loaded flag, device |
-| GET | `/model` | Backbone, checkpoint, resolution, training metrics |
+| GET | `/health` | Liveness and loaded/unavailable status per detector |
+| GET | `/model` | Backbone, checkpoint, resolution and metrics per detector |
 | POST | `/predictions` | Upload an image (multipart field `file`) |
 | GET | `/predictions/{job_id}` | Re-read the stored prediction JSON |
 | GET | `/predictions/{job_id}/report` | PDF report (generated lazily) |
-| GET | `/predictions/{job_id}/heatmap` | Grad-CAM overlay PNG |
+| GET | `/predictions/{job_id}/heatmap/{detector}` | Detector-specific Grad-CAM overlay PNG |
 | GET | `/predictions/{job_id}/preview` | Downscaled original PNG |
 
 ```bash
@@ -378,17 +393,29 @@ Trimmed response:
 ```json
 {
   "job_id": "f3c9...",
-  "label": "ai_generated",
-  "confidence": 0.91,
-  "probabilities": [
-    {"label": "ai_generated", "probability": 0.91},
-    {"label": "authentic", "probability": 0.06},
-    {"label": "manipulated", "probability": 0.03}
-  ],
-  "heatmap_url": "/api/v1/predictions/f3c9.../heatmap",
+  "detectors": {
+    "ai_generated": {
+      "status": "loaded",
+      "label": "ai_generated",
+      "confidence": 0.91,
+      "threshold": 0.70,
+      "probabilities": [
+        {"label": "real", "probability": 0.09},
+        {"label": "ai_generated", "probability": 0.91}
+      ],
+      "heatmap_url": "/api/v1/predictions/f3c9.../heatmap/ai_generated"
+    },
+    "manipulated": {
+      "status": "unavailable",
+      "label": null,
+      "confidence": null,
+      "threshold": 0.70,
+      "probabilities": [],
+      "heatmap_url": null
+    }
+  },
   "report_url": "/api/v1/predictions/f3c9.../report",
   "metadata": {"format": "PNG", "has_exif": false, "hints": [], "observations": ["..."]},
-  "model": {"name": "efficientnet_b0", "image_size": 224, "loaded": true},
   "limitations": ["This is a screening estimate ..."],
   "disclaimer": "VeriScan AI is a university research prototype ..."
 }
@@ -397,7 +424,9 @@ Trimmed response:
 Uploads are validated by actually decoding them (format whitelist: JPEG, PNG,
 WEBP, BMP, TIFF) and capped at `inference.max_upload_mb` (default 10 MB). Job
 artifacts live in `reports/<job_id>/` (`source.bin`, `preview.png`,
-`heatmap.png`, `prediction.json`, `report.pdf`). They contain user uploads —
+`ai_generated_heatmap.png`, `manipulated_heatmap.png` when available,
+`prediction.json`, `report.pdf`). Missing checkpoints mark only that detector
+unavailable; the other detector can still return a result. They contain user uploads —
 delete them as needed; they are git-ignored.
 
 ---
@@ -411,10 +440,9 @@ Next.js App Router + Tailwind CSS v4. Configure the backend URL in
 NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
 ```
 
-The UI shows the verdict with an explicit "not proof of authenticity" label, the
-full probability distribution, original vs Grad-CAM panels, metadata findings
-with a "weak, editable signals" badge, model/training context, the limitation
-list, and a PDF download button. No client-side model runs — everything is
+The UI shows both detector results and their own Grad-CAM panels, metadata
+findings with a "weak, editable signals" badge, model/training context, the
+limitation list, and a PDF download button. No client-side model runs — everything is
 served by your FastAPI backend.
 
 ---
@@ -429,8 +457,8 @@ served by your FastAPI backend.
    evaluates and displays the metrics/confusion matrix.
 5. Download `best.pt` (and `config_used.yaml`) from the run directory into your
    local `ml/models/checkpoints/<run_name>/`.
-6. Start the API with `VERISCAN_CHECKPOINT=...` (and the matching
-   `VERISCAN_CONFIG_PATH`).
+6. Start the API with `VERISCAN_AI_CHECKPOINT=...` and
+   `VERISCAN_MANIP_CHECKPOINT=...` (plus matching config paths if changed).
 
 Use `--set` overrides instead of editing YAML so the same experiment file works
 locally and in the cloud. On Kaggle, enable a GPU accelerator and run the same
@@ -474,7 +502,7 @@ The API, UI and PDF all render the same text from
 `backend/services/limitations.py`:
 
 - Screening estimate, **not proof** of authenticity, origin or tampering.
-- Softmax confidence is uncalibrated; read all three probabilities.
+- Softmax confidence is uncalibrated; read both binary distributions.
 - Metadata is trivially editable and often stripped; weak signal only.
 - Grad-CAM is coarse and model-dependent, not a tampering mask.
 - Performance drops on unseen generators, cameras, compression pipelines and
@@ -498,8 +526,8 @@ before deploying anywhere real.
 | `pip install torch` downloads gigabytes | Install the CPU wheel first: `pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu` |
 | CUDA OOM during training | Lower `train.batch_size` or `data.image_size`; ConvNeXt at 288 px is heavy |
 | `DataLoader worker ...` crash on Windows / notebook | Set `--set data.num_workers=0` |
-| `503 No trained checkpoint` | Train first, or set `VERISCAN_CHECKPOINT` to `best.pt` |
-| `GradCAMError` about token sequences | Use a CNN backbone or set `explain.target_layer` to a 4-D feature module |
+| A detector is `unavailable` | Train its checkpoint or set its detector-specific `VERISCAN_*_CHECKPOINT` |
+| A Grad-CAM layer cannot be resolved | Use a CNN backbone or set `explain.target_layer` to a 4-D feature module |
 | CORS error in browser | Set `VERISCAN_CORS_ORIGINS` to your frontend origin |
 | `pretrained=True` fails offline | Use `--set model.pretrained=false` for a smoke run |
 | Frontend cannot reach API | Check `frontend/.env.local` and that uvicorn is on port 8000 |

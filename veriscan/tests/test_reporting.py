@@ -12,21 +12,52 @@ def _image(path: Path, color: tuple[int, int, int]) -> Path:
 
 def test_report_is_generated(tmp_path: Path) -> None:
     preview = _image(tmp_path / "preview.png", (30, 60, 90))
-    heatmap = _image(tmp_path / "heatmap.png", (200, 80, 20))
+    ai_heatmap = _image(tmp_path / "ai_heatmap.png", (200, 80, 20))
+    manipulation_heatmap = _image(tmp_path / "manipulation_heatmap.png", (20, 180, 80))
 
     data = ReportData(
         job_id="a" * 32,
         created_at="2026-11-14T10:00:00+00:00",
         filename="evidence image.png",
-        label="ai_generated",
-        confidence=0.912,
-        probabilities=[
-            ("ai_generated", 0.912),
-            ("authentic", 0.051),
-            ("manipulated", 0.037),
-        ],
+        detectors={
+            "ai_generated": {
+                "status": "loaded",
+                "label": "uncertain",
+                "confidence": 0.65,
+                "threshold": 0.70,
+                "probabilities": [
+                    {"label": "ai_generated", "probability": 0.65},
+                    {"label": "real", "probability": 0.35},
+                ],
+                "heatmap_path": ai_heatmap,
+                "model": {
+                    "name": "efficientnet_b0",
+                    "checkpoint": "/tmp/cifake.pt",
+                    "image_size": 32,
+                    "device": "cpu",
+                    "validation_metrics": {"macro_f1": 0.81, "accuracy": 0.84},
+                },
+            },
+            "manipulated": {
+                "status": "loaded",
+                "label": "manipulated",
+                "confidence": 0.76,
+                "threshold": 0.70,
+                "probabilities": [
+                    {"label": "manipulated", "probability": 0.76},
+                    {"label": "authentic", "probability": 0.24},
+                ],
+                "heatmap_path": manipulation_heatmap,
+                "model": {
+                    "name": "efficientnet_b0",
+                    "checkpoint": "/tmp/casia.pt",
+                    "image_size": 224,
+                    "device": "cpu",
+                    "validation_metrics": {"macro_f1": 0.78, "accuracy": 0.8},
+                },
+            },
+        },
         preview_path=preview,
-        heatmap_path=heatmap,
         metadata={
             "format": "PNG",
             "width": 320,
@@ -40,13 +71,6 @@ def test_report_is_generated(tmp_path: Path) -> None:
             "exif": {"Software": "<unsafe & unescaped>"},
             "hints": [{"field": "parameters", "keyword": "stable diffusion", "value": "..."}],
             "observations": ["Decoded as PNG at 320x240px."],
-        },
-        model={
-            "name": "efficientnet_b0",
-            "checkpoint": "/tmp/best.pt",
-            "image_size": 224,
-            "device": "cpu",
-            "validation_metrics": {"macro_f1": 0.81, "accuracy": 0.84},
         },
         limitations=["Screening only, not proof."],
         disclaimer="Research prototype, not evidence.",

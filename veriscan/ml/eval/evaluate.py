@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import argparse
 import logging
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import torch
 from sklearn.metrics import classification_report
 from torch import nn
@@ -25,8 +28,9 @@ from ml.config import ConfigError, load_config
 from ml.data.dataset import ManifestImageDataset, build_class_index, build_loader
 from ml.data.manifest import load_manifest, records_for_split
 from ml.data.transforms import build_eval_transform
+from ml.eval.metrics import compute_metrics
 from ml.models.factory import CheckpointError, load_checkpoint
-from ml.train.engine import evaluate_model
+from ml.train.engine import EvaluationOutput, evaluate_model
 from ml.utils.device import resolve_device
 from ml.utils.jsonio import write_json
 
@@ -101,6 +105,7 @@ def main() -> None:
         loaded.class_names,
         amp_enabled=cfg.train.amp and device.type == "cuda",
     )
+    metrics_by_format = _metrics_by_format(output, loaded.class_names)
 
     output_dir = paths.reports / "eval" / f"{checkpoint_path.parent.name}_{args.split}"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -117,11 +122,13 @@ def main() -> None:
             "class_names": list(loaded.class_names),
             "loss": output.loss,
             "metrics": output.metrics,
+            "metrics_by_format": metrics_by_format,
             "validation_metrics_at_training_best_epoch": loaded.metrics,
         },
     )
 
-    (output_dir / "classification_report.txt").write_text(
+    report_sections = [
+        "Overall",
         classification_report(
             output.y_true,
             output.y_pred,
@@ -130,6 +137,24 @@ def main() -> None:
             digits=4,
             zero_division=0,
         ),
+    ]
+    for image_format, format_metrics in metrics_by_format.items():
+        indices = _indices_for_format(output.paths, image_format)
+        report_sections.extend(
+            [
+                f"Format: {image_format} (n={format_metrics['num_samples']})",
+                classification_report(
+                    [output.y_true[index] for index in indices],
+                    [output.y_pred[index] for index in indices],
+                    labels=list(range(len(loaded.class_names))),
+                    target_names=list(loaded.class_names),
+                    digits=4,
+                    zero_division=0,
+                ),
+            ]
+        )
+    (output_dir / "classification_report.txt").write_text(
+        "\n\n".join(report_sections),
         encoding="utf-8",
     )
 
@@ -160,6 +185,14 @@ def main() -> None:
 
     LOGGER.info("Accuracy: %.4f | macro-F1: %.4f", output.metrics["accuracy"], output.metrics["macro_f1"])
     LOGGER.info("Top-2 accuracy: %.4f", output.metrics["top2_accuracy"])
+    for image_format, format_metrics in metrics_by_format.items():
+        LOGGER.info(
+            "Format %s (n=%d) | accuracy: %.4f | macro-F1: %.4f",
+            image_format,
+            format_metrics["num_samples"],
+            format_metrics["accuracy"],
+            format_metrics["macro_f1"],
+        )
     LOGGER.info(
         "Per-class recall: %s",
         {
@@ -172,6 +205,43 @@ def main() -> None:
         "Interpretation: a high score on this split does not prove the model generalises "
         "to other generators, cameras or editing tools. Report the dataset and split."
     )
+
+
+def _indices_for_format(paths: list[str], image_format: str) -> list[int]:
+    return [
+        index
+        for index, path in enumerate(paths)
+        if Path(path).suffix.lower().lstrip(".") == image_format
+    ]
+
+
+def _metrics_by_format(
+    output: EvaluationOutput,
+    class_names: tuple[str, ...],
+) -> dict[str, dict[str, Any]]:
+    """Compute metrics for each supported format from the overall predictions."""
+    paths = output.paths
+    if len(paths) != len(output.y_true):
+        raise ValueError(
+            "Evaluation output must include one image path per prediction "
+            "to compute format-specific metrics."
+        )
+
+    indices_by_format: dict[str, list[int]] = defaultdict(list)
+    for index, path in enumerate(paths):
+        image_format = Path(path).suffix.lower().lstrip(".")
+        if image_format in {"jpg", "tif", "bmp"}:
+            indices_by_format[image_format].append(index)
+
+    return {
+        image_format: compute_metrics(
+            [output.y_true[index] for index in indices],
+            [output.y_pred[index] for index in indices],
+            np.asarray(output.y_prob)[indices],
+            class_names,
+        )
+        for image_format, indices in sorted(indices_by_format.items())
+    }
 
 
 def _save_confusion_matrix(

@@ -35,13 +35,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # checkpoint is missing so /health and /docs stay reachable.
     try:
         service = get_inference_service()
-        loaded = service.load()
-        LOGGER.info(
-            "Model ready: %s (%s) on %s",
-            loaded.model_name,
-            loaded.checkpoint_path,
-            service.device,
-        )
+        detectors = service.load()
+        for name, info in detectors.items():
+            if info["loaded"]:
+                LOGGER.info(
+                    "Detector %s ready: %s (%s) on %s",
+                    name,
+                    info["name"],
+                    info["checkpoint"],
+                    info["device"],
+                )
+            else:
+                LOGGER.warning("Detector %s unavailable: %s", name, info["unavailable_reason"])
     except Exception as exc:
         LOGGER.warning("Model not loaded at startup: %s", exc)
 
@@ -56,8 +61,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="VeriScan AI",
     description=(
-        "Research prototype for screening images as authentic, AI-generated or "
-        "manipulated. Outputs are probabilistic signals, not proof of authenticity."
+        "Research prototype with independent AI-generated-image and manipulation "
+        "detectors. Outputs are probabilistic signals, not proof of authenticity."
     ),
     version=__version__,
     lifespan=lifespan,

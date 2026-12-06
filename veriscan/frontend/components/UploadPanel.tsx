@@ -108,7 +108,7 @@ export default function UploadPanel({
         <input
           ref={inputRef}
           type="file"
-          accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff"
+          accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff,.tif,.tiff"
           className="sr-only"
           onChange={handleInput}
         />

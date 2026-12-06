@@ -1,0 +1,24 @@
+# CNN for CASIA 2.0 using the manipulation detector's binary labels.
+extends: ../base.yaml
+
+paths:
+  data_root: ml/data/raw/casia2/CASIA2
+  manifest: ml/data/manifests/casia2.csv
+
+data:
+  image_size: 224
+  class_names: [authentic, manipulated]
+  # Apply JPEG re-encoding before spatial/color augmentation during training.
+  jpeg_recompression: true
+  val_fraction: 0.15
+  test_fraction: 0.15
+  num_workers: 0
+  pin_memory: false
+
+model:
+  name: efficientnet_b0
+  pretrained: false
+
+train:
+  run_name: casia2_cnn
+  class_weights: balanced

@@ -7,7 +7,7 @@ sync when adding fields.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -47,22 +47,43 @@ class ModelSummary(BaseModel):
     device: str
     class_names: list[str]
     loaded: bool
+    status: Literal["loaded", "unavailable"]
+    unavailable_reason: str | None = None
     validation_metrics: dict[str, Any] | None = None
+
+
+class DetectorPrediction(BaseModel):
+    status: Literal["loaded", "unavailable"]
+    label: str | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    threshold: float = Field(ge=0.0, le=1.0)
+    probabilities: list[ClassProbability] = Field(default_factory=list)
+    top_two: list[ClassProbability] = Field(default_factory=list)
+    heatmap_url: str | None = None
+    unavailable_reason: str | None = None
+    model: ModelSummary
+
+
+class DetectorHealth(BaseModel):
+    status: Literal["loaded", "unavailable"]
+    loaded: bool
+    checkpoint: str
+    class_names: list[str]
+    unavailable_reason: str | None = None
+
+
+class ModelRegistrySummary(BaseModel):
+    detectors: dict[str, ModelSummary]
 
 
 class PredictionResponse(BaseModel):
     job_id: str
     created_at: datetime
     filename: str
-    label: str
-    confidence: float = Field(ge=0.0, le=1.0)
-    probabilities: list[ClassProbability]
-    top_two: list[ClassProbability]
-    heatmap_url: str
+    detectors: dict[str, DetectorPrediction]
     preview_url: str
     report_url: str
     metadata: MetadataSummary
-    model: ModelSummary
     elapsed_ms: float
     limitations: list[str]
     disclaimer: str
@@ -71,9 +92,8 @@ class PredictionResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     version: str
-    model_loaded: bool
     device: str
-    checkpoint: str
+    detectors: dict[str, DetectorHealth]
 
 
 class ErrorResponse(BaseModel):

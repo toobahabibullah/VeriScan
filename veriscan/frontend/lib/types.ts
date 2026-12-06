@@ -40,22 +40,31 @@ export interface ModelSummary {
   device: string;
   class_names: string[];
   loaded: boolean;
+  status: "loaded" | "unavailable";
+  unavailable_reason: string | null;
   validation_metrics: ValidationMetrics | null;
+}
+
+export interface DetectorPrediction {
+  status: "loaded" | "unavailable";
+  label: string | null;
+  confidence: number | null;
+  threshold: number;
+  probabilities: ClassProbability[];
+  top_two: ClassProbability[];
+  heatmap_url: string | null;
+  unavailable_reason: string | null;
+  model: ModelSummary;
 }
 
 export interface PredictionResponse {
   job_id: string;
   created_at: string;
   filename: string;
-  label: string;
-  confidence: number;
-  probabilities: ClassProbability[];
-  top_two: ClassProbability[];
-  heatmap_url: string;
+  detectors: Record<string, DetectorPrediction>;
   preview_url: string;
   report_url: string;
   metadata: MetadataSummary;
-  model: ModelSummary;
   elapsed_ms: number;
   limitations: string[];
   disclaimer: string;
@@ -64,7 +73,15 @@ export interface PredictionResponse {
 export interface HealthResponse {
   status: string;
   version: string;
-  model_loaded: boolean;
   device: string;
-  checkpoint: string;
+  detectors: Record<
+    string,
+    {
+      status: "loaded" | "unavailable";
+      loaded: boolean;
+      checkpoint: string;
+      class_names: string[];
+      unavailable_reason: string | null;
+    }
+  >;
 }

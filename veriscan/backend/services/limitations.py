@@ -7,13 +7,15 @@ every PDF report, so the caveat cannot drift between surfaces.
 from __future__ import annotations
 
 LIMITATIONS: tuple[str, ...] = (
-    "This is a screening estimate from a trained classifier, not proof of authenticity, "
+    "These are screening estimates from independent classifiers, not proof of authenticity, "
     "origin, or tampering.",
+    "The AI-generated detector was trained on CIFAKE and the manipulation detector on "
+    "CASIA 2.0; neither dataset represents every image source or manipulation type.",
     "Softmax confidence is uncalibrated; treat it as a relative score, and read the full "
     "probability distribution.",
     "Metadata (EXIF/XMP/text chunks) is trivially editable and often stripped by social "
     "platforms, so it can support but never establish a conclusion.",
-    "Grad-CAM highlights coarse regions that influenced the prediction; it is not a "
+    "Each Grad-CAM highlights coarse regions that influenced its detector; neither is a "
     "pixel-accurate tampering mask.",
     "Accuracy drops on generators, cameras, compression pipelines and editors that were "
     "not represented in the training data.",

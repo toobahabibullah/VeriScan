@@ -70,3 +70,14 @@ def test_default_checkpoint_follows_run_name(tmp_path: Path) -> None:
     cfg = load_config(config, root=tmp_path)
     expected = tmp_path / "ml/models/checkpoints/efficientnet_b0/best.pt"
     assert cfg.default_checkpoint(tmp_path) == expected
+
+
+def test_casia_jpeg_recompression_can_be_disabled() -> None:
+    config = Path(__file__).parents[1] / "ml/configs/experiments/casia2_cnn.yaml"
+
+    assert load_config(config).data.jpeg_recompression is True
+    assert (
+        load_config(config, overrides=["data.jpeg_recompression=false"])
+        .data.jpeg_recompression
+        is False
+    )

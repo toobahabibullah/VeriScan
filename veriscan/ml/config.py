@@ -64,7 +64,8 @@ class ResolvedPaths:
 @dataclass(frozen=True)
 class DataConfig:
     image_size: int = 224
-    class_names: tuple[str, ...] = ("authentic", "ai_generated", "manipulated")
+    class_names: tuple[str, ...] = ("real", "ai_generated")
+    jpeg_recompression: bool = False
     val_fraction: float = 0.15
     test_fraction: float = 0.15
     num_workers: int = 4

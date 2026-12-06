@@ -12,7 +12,7 @@ export default function Home() {
             <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
               VeriScan AI
             </h1>
-            <p className="text-sm text-slate-400">Tri-class image forensics screening</p>
+            <p className="text-sm text-slate-400">Independent image-forensics detectors</p>
           </div>
         </div>
 
@@ -32,9 +32,9 @@ export default function Home() {
 
       <div className="mb-6 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-4 py-3 text-xs leading-relaxed text-amber-100/80">
         <strong className="font-semibold text-amber-200">Research prototype.</strong>{" "}
-        VeriScan estimates whether an image <em>looks</em> authentic, AI-generated or
-        manipulated based on patterns learned from its training data. It cannot prove
-        authenticity and must not be used as sole evidence.
+        VeriScan independently estimates whether an image looks real or AI-generated,
+        and whether it looks authentic or manipulated. It cannot prove authenticity
+        and must not be used as sole evidence.
       </div>
 
       <ScanWorkspace />

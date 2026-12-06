@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import shutil
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
@@ -14,12 +13,13 @@ from backend.app import API_PREFIX
 from backend.app.dependencies import get_inference_service
 from backend.schemas import (
     ClassProbability,
+    DetectorPrediction,
     MetadataHint as MetadataHintSchema,
     MetadataSummary,
     ModelSummary,
     PredictionResponse,
 )
-from backend.services.inference import InferenceService, ModelNotReadyError
+from backend.services.inference import InferenceService
 from backend.services.limitations import DISCLAIMER, LIMITATIONS
 from backend.services.metadata import ImageMetadata, InvalidImageError, inspect_image
 from backend.services.storage import (
@@ -52,7 +52,6 @@ def _artifact_url(job_id: str, artifact: str) -> str:
     responses={
         413: {"description": "Upload exceeds inference.max_upload_mb"},
         415: {"description": "Unsupported or corrupt image"},
-        503: {"description": "No trained checkpoint available"},
     },
 )
 async def create_prediction(
@@ -63,33 +62,42 @@ async def create_prediction(
     job_id, job_dir = create_job_dir(service.reports_dir)
 
     try:
-        # Retry loading if the server started before a checkpoint existed.
-        await run_in_threadpool(service.load)
-
         stored_path = await save_upload(file, job_dir, service.max_upload_bytes)
         metadata = await run_in_threadpool(inspect_image, stored_path)
         prediction = await run_in_threadpool(service.predict, stored_path, job_dir)
 
-        model_info = service.info()
+        detector_results = {
+            name: DetectorPrediction(
+                status=result.status,
+                label=result.label,
+                confidence=result.confidence,
+                threshold=result.threshold,
+                probabilities=[
+                    ClassProbability(label=item.label, probability=item.probability)
+                    for item in result.probabilities
+                ],
+                top_two=[
+                    ClassProbability(label=item.label, probability=item.probability)
+                    for item in result.top_two
+                ],
+                heatmap_url=(
+                    _artifact_url(job_id, f"heatmap/{name}")
+                    if result.heatmap_path is not None
+                    else None
+                ),
+                unavailable_reason=result.unavailable_reason,
+                model=ModelSummary(**result.model),
+            )
+            for name, result in prediction.detectors.items()
+        }
         response = PredictionResponse(
             job_id=job_id,
             created_at=datetime.now(timezone.utc),
             filename=filename,
-            label=prediction.label,
-            confidence=prediction.confidence,
-            probabilities=[
-                ClassProbability(label=item.label, probability=item.probability)
-                for item in prediction.probabilities
-            ],
-            top_two=[
-                ClassProbability(label=item.label, probability=item.probability)
-                for item in prediction.top_two
-            ],
-            heatmap_url=_artifact_url(job_id, "heatmap"),
+            detectors=detector_results,
             preview_url=_artifact_url(job_id, "preview"),
             report_url=_artifact_url(job_id, "report"),
             metadata=_metadata_summary(metadata),
-            model=ModelSummary(**model_info),
             elapsed_ms=prediction.elapsed_ms,
             limitations=list(LIMITATIONS),
             disclaimer=DISCLAIMER,
@@ -105,9 +113,6 @@ async def create_prediction(
     except InvalidImageError as exc:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(status_code=415, detail=str(exc)) from exc
-    except ModelNotReadyError as exc:
-        shutil.rmtree(job_dir, ignore_errors=True)
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except BaseException:
         # Client disconnect / unexpected failure: never leave a partial job behind.
         shutil.rmtree(job_dir, ignore_errors=True)

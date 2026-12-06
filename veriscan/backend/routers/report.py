@@ -54,7 +54,21 @@ def get_heatmap(
     job_id: str,
     service: InferenceService = Depends(get_inference_service),
 ) -> FileResponse:
-    path = _job_dir(service, job_id) / "heatmap.png"
+    path = _job_dir(service, job_id) / "ai_generated_heatmap.png"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Heatmap not found")
+    return FileResponse(path, media_type="image/png")
+
+
+@router.get("/predictions/{job_id}/heatmap/{detector_name}")
+def get_detector_heatmap(
+    job_id: str,
+    detector_name: str,
+    service: InferenceService = Depends(get_inference_service),
+) -> FileResponse:
+    if detector_name not in {"ai_generated", "manipulated"}:
+        raise HTTPException(status_code=404, detail="Heatmap not found")
+    path = _job_dir(service, job_id) / f"{detector_name}_heatmap.png"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Heatmap not found")
     return FileResponse(path, media_type="image/png")
@@ -72,20 +86,29 @@ def get_preview(
 
 
 def _report_data(payload: dict, job_dir: Path) -> ReportData:
+    detectors = {}
+    for name, result in payload["detectors"].items():
+        detectors[name] = {
+            "status": result["status"],
+            "label": result.get("label"),
+            "confidence": result.get("confidence"),
+            "threshold": result["threshold"],
+            "probabilities": result.get("probabilities", []),
+            "unavailable_reason": result.get("unavailable_reason"),
+            "heatmap_path": (
+                job_dir / f"{name}_heatmap.png"
+                if result.get("heatmap_url")
+                else None
+            ),
+            "model": dict(result["model"]),
+        }
     return ReportData(
         job_id=str(payload["job_id"]),
         created_at=str(payload["created_at"]),
         filename=str(payload["filename"]),
-        label=str(payload["label"]),
-        confidence=float(payload["confidence"]),
-        probabilities=[
-            (str(item["label"]), float(item["probability"]))
-            for item in payload["probabilities"]
-        ],
+        detectors=detectors,
         preview_path=job_dir / "preview.png",
-        heatmap_path=job_dir / "heatmap.png",
         metadata=dict(payload["metadata"]),
-        model=dict(payload["model"]),
         limitations=[str(item) for item in payload.get("limitations", [])],
         disclaimer=str(payload.get("disclaimer", "")),
     )

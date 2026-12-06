@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 
 from backend.app import __version__
 from backend.app.dependencies import get_inference_service
-from backend.schemas import HealthResponse, ModelSummary
+from backend.schemas import HealthResponse, ModelRegistrySummary, ModelSummary
 from backend.services.inference import InferenceService
 
 router = APIRouter(tags=["system"])
@@ -17,14 +17,27 @@ def health(service: InferenceService = Depends(get_inference_service)) -> Health
     return HealthResponse(
         status="ok",
         version=__version__,
-        model_loaded=service.is_loaded,
+        detectors={
+            name: {
+                "status": info["status"],
+                "loaded": info["loaded"],
+                "checkpoint": info["checkpoint"],
+                "class_names": info["class_names"],
+                "unavailable_reason": info["unavailable_reason"],
+            }
+            for name, info in service.info().items()
+        },
         device=str(service.device),
-        checkpoint=str(service.checkpoint_path),
     )
 
 
-@router.get("/model", response_model=ModelSummary)
+@router.get("/model", response_model=ModelRegistrySummary)
 def model_summary(
     service: InferenceService = Depends(get_inference_service),
-) -> ModelSummary:
-    return ModelSummary(**service.info())
+) -> ModelRegistrySummary:
+    return ModelRegistrySummary(
+        detectors={
+            name: ModelSummary(**info)
+            for name, info in service.info().items()
+        }
+    )

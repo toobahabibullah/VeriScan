@@ -17,6 +17,14 @@ const FALLBACK: LabelTheme = {
 };
 
 export const LABEL_THEMES: Record<string, LabelTheme> = {
+  real: {
+    display: "Real",
+    accentText: "text-emerald-300",
+    badge: "border-emerald-400/30 bg-emerald-400/10 text-emerald-200",
+    bar: "bg-emerald-400",
+    card: "border-emerald-400/25 bg-emerald-400/[0.05]",
+    glow: "shadow-[0_0_80px_-30px_rgba(52,211,153,0.55)]",
+  },
   authentic: {
     display: "Authentic",
     accentText: "text-emerald-300",
@@ -40,6 +48,14 @@ export const LABEL_THEMES: Record<string, LabelTheme> = {
     bar: "bg-amber-400",
     card: "border-amber-400/25 bg-amber-400/[0.05]",
     glow: "shadow-[0_0_80px_-30px_rgba(251,191,36,0.5)]",
+  },
+  uncertain: {
+    display: "Uncertain",
+    accentText: "text-amber-200",
+    badge: "border-amber-400/30 bg-amber-400/10 text-amber-200",
+    bar: "bg-amber-400",
+    card: "border-amber-400/25 bg-amber-400/[0.05]",
+    glow: "",
   },
 };
 

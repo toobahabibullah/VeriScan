@@ -20,7 +20,7 @@ paths:
 
 data:
   image_size: 224
-  class_names: [authentic, ai_generated, manipulated]
+  class_names: [real, ai_generated]
   # Only used when building a manifest. Splits are assigned per group so that
   # near-duplicate images never straddle train/val/test.
   val_fraction: 0.15

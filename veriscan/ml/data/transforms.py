@@ -22,7 +22,16 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 def build_train_transform(cfg: DataConfig) -> A.Compose:
     rotation_p = 0.5 if cfg.max_rotation > 0 else 0.0
     color_p = 0.5 if cfg.brightness_contrast > 0 else 0.0
-    return A.Compose(
+    transforms: list[A.BasicTransform] = []
+    if cfg.jpeg_recompression:
+        transforms.append(
+            A.ImageCompression(
+                compression_type="jpeg",
+                quality_range=(70, 95),
+                p=1.0,
+            )
+        )
+    transforms.extend(
         [
             A.RandomResizedCrop(
                 size=(cfg.image_size, cfg.image_size),
@@ -44,6 +53,9 @@ def build_train_transform(cfg: DataConfig) -> A.Compose:
             A.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
             ToTensorV2(),
         ]
+    )
+    return A.Compose(
+        transforms
     )
 
 

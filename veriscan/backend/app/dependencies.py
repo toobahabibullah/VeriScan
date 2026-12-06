@@ -1,12 +1,9 @@
-"""Dependency wiring.
-
-Config and model are cached: parsing YAML and loading weights on every request
-would be wasteful, and the checkpoint is immutable for the life of the process.
-"""
+"""Dependency wiring for independent detector configurations and checkpoints."""
 
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 from backend.app.settings import get_settings
 from backend.services.inference import InferenceService
@@ -14,21 +11,37 @@ from ml.config import PROJECT_ROOT, Config, load_config
 
 
 @lru_cache(maxsize=1)
-def get_app_config() -> Config:
-    return load_config(get_settings().config_path)
+def get_detector_configs() -> dict[str, Config]:
+    settings = get_settings()
+    return {
+        "ai_generated": load_config(settings.ai_config_path),
+        "manipulated": load_config(settings.manip_config_path),
+    }
+
+
+def _resolve(path: Path) -> Path:
+    return path if path.is_absolute() else PROJECT_ROOT / path
 
 
 @lru_cache(maxsize=1)
 def get_inference_service() -> InferenceService:
     settings = get_settings()
-    cfg = get_app_config()
-
-    checkpoint = settings.checkpoint or cfg.default_checkpoint()
-    reports_dir = settings.reports_dir or cfg.resolve_paths().reports
-
-    if not checkpoint.is_absolute():
-        checkpoint = PROJECT_ROOT / checkpoint
-    if not reports_dir.is_absolute():
-        reports_dir = PROJECT_ROOT / reports_dir
-
-    return InferenceService(cfg, checkpoint=checkpoint, reports_dir=reports_dir)
+    configs = get_detector_configs()
+    checkpoints = {
+        "ai_generated": _resolve(
+            settings.ai_checkpoint or configs["ai_generated"].default_checkpoint()
+        ),
+        "manipulated": _resolve(
+            settings.manip_checkpoint or configs["manipulated"].default_checkpoint()
+        ),
+    }
+    reports_dir = settings.reports_dir or configs["ai_generated"].resolve_paths().reports
+    return InferenceService(
+        configs,
+        checkpoints=checkpoints,
+        thresholds={
+            "ai_generated": settings.ai_threshold,
+            "manipulated": settings.manip_threshold,
+        },
+        reports_dir=_resolve(reports_dir),
+    )
