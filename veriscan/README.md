@@ -77,7 +77,8 @@ veriscan/
 │   │   ├── manifest.py           # CSV manifest validation, grouped stratified splits
 │   │   ├── build_manifest.py     # CLI: class folders → manifest.csv
 │   │   ├── dataset.py            # torch Dataset + DataLoader helpers
-│   │   ├── transforms.py         # deliberately mild Albumentations pipelines
+│   │   ├── transforms.py         # training, eval and feature-extraction transforms
+│   │   ├── features/             # cached pooled features (git-ignored)
 │   │   └── image.py              # RGB loading/resizing helpers
 │   ├── datasets/                 # your data (git-ignored; see datasets/README.md)
 │   ├── models/
@@ -86,6 +87,7 @@ veriscan/
 │   │   └── logs/
 │   ├── train/
 │   │   ├── train.py              # CLI training entry point
+│   │   ├── train_light.py        # frozen EfficientNet features + CPU ANN head
 │   │   ├── engine.py             # train/val loops, AMP, metrics
 │   │   └── optim.py              # AdamW/SGD groups, warmup+cosine, class weights
 │   ├── eval/
@@ -196,6 +198,17 @@ python -m ml.eval.evaluate \
 Writes `reports/eval/<run>_test/`: `metrics.json`, `classification_report.txt`,
 `confusion_matrix.png`, `misclassified.json`.
 
+To evaluate your own images with the same configured detectors and inference
+preprocessing as the API, place them under
+`data/my_test/{real_unedited,ai_generated,edited,filtered}/` and run:
+
+```bash
+python -m ml.eval.eval_folder
+```
+
+This writes `reports/my_test_predictions.csv` and
+`reports/my_test_summary.md`. The private image folder is git-ignored.
+
 ### 5. Run the API
 
 ```bash
@@ -213,6 +226,15 @@ VERISCAN_AI_CHECKPOINT=ml/models/checkpoints/cifake_efficientnet_b0/best.pt \
 VERISCAN_MANIP_CHECKPOINT=ml/models/checkpoints/casia2_cnn/best.pt \
 uvicorn backend.app.main:app --reload --port 8000
 ```
+
+The AI-generated detector defaults to area-downscaling to 32×32 before its
+224×224 linear resize. The manipulation detector defaults to the CASIA
+JPEG-compression transform (quality 70–95) followed by a direct 224×224 resize,
+without padding. Override these per detector with
+`VERISCAN_AI_PRE_DOWNSCALE_SIZE`, `VERISCAN_MANIP_PRE_DOWNSCALE_SIZE`,
+`VERISCAN_AI_JPEG_RECOMPRESSION`, or `VERISCAN_MANIP_JPEG_RECOMPRESSION`.
+Feature extraction and API inference use the same image-seeded compression
+quality for CASIA.
 
 ### 6. Run the web UI
 
@@ -246,7 +268,7 @@ do not rely on one source):
 
 | Detector class | Dataset | Notes |
 | --- | --- | --- |
-| `real` / `ai_generated` | CIFAKE | The detector consumes CIFAKE's native 32×32 images |
+| `real` / `ai_generated` | CIFAKE | Light EfficientNet training resizes native 32×32 images to 224px; the MLP baseline stays at 32px |
 | `authentic` / `manipulated` | CASIA v2.0 | Splicing/copy-move/inpainting; group source/manipulation pairs in one split |
 
 Practical recommendations:
@@ -312,11 +334,14 @@ Key settings:
 | Key | Default | Notes |
 | --- | --- | --- |
 | `data.image_size` | 224 | Training/eval resolution; checkpoints store it |
+| `data.max_per_class` | 0 | Maximum examples per class for light training; CIFAKE config uses 5,000, 0 keeps all |
 | `data.class_names` | `real`, `ai_generated` by default | Detector experiment configs provide their own binary classes |
 | `data.val_fraction` / `test_fraction` | 0.15 / 0.15 | Used only by the manifest builder |
 | `model.name` | `efficientnet_b0` | Any timm CNN |
 | `model.pretrained` | `true` | ImageNet transfer learning |
-| `model.freeze_backbone` | `false` | Linear-probe baseline when true |
+| `model.freeze_backbone` | `false` | Freezes backbone weights; light training learns only its ANN head |
+| `model.head_type` | `linear` | `mlp` selects the light trainer's ANN head |
+| `model.head_hidden_dim` | 256 | Hidden width for an MLP head |
 | `train.monitor` | `macro_f1` | Also `val_loss` |
 | `train.class_weights` | `balanced` | Inverse-frequency CE weights |
 | `train.amp` | `true` | fp16 autocast on CUDA only |
@@ -336,15 +361,50 @@ its class probabilities and top-class confidence.
 
 ## Training and evaluation
 
-The CIFAKE and CASIA 2.0 detectors are trained independently from their
-corresponding experiment configs. Each produces a binary classifier checkpoint.
+### Lightweight CPU training
 
-- A separate binary timm classifier for each detector.
-- AdamW with no weight decay on biases/norms, linear warmup + cosine decay.
-- Label smoothing 0.05, balanced class weights, gradient clipping, AMP.
-- Model selection and early stopping on **validation macro-F1**.
-- Checkpoints store the backbone name, class order and training resolution, so
-  inference cannot silently use the wrong preprocessing.
+The lightweight trainer is CPU-only: it loads a frozen, eval-mode pretrained
+EfficientNet-B0, extracts pooled features once, caches them in
+`ml/data/features/<run_name>.npz`, and trains only a small ANN head with AdamW,
+balanced class weights, and validation-loss early stopping. It writes the
+checkpoint to `ml/models/checkpoints/<run_name>/best.pt` and metrics/plots to
+`reports/<run_name>/`. This workflow requires no GPU or hosted notebook; the
+pretrained weights are downloaded from timm on the first run if not cached.
+
+Build detector-specific manifests once. The trainer consumes the supplied
+manifest as-is and never resplits data or separates records with the same
+`group_id`:
+
+```bash
+python -m ml.data.build_manifest --config ml/configs/experiments/cifake_light.yaml
+python -m ml.data.build_casia_manifest --config ml/configs/experiments/casia2_light.yaml
+```
+
+Then train either detector:
+
+```bash
+python -m ml.train.train_light --config ml/configs/experiments/cifake_light.yaml
+python -m ml.train.train_light --config ml/configs/experiments/casia2_light.yaml
+```
+
+CIFAKE uses 224px inputs and defaults to at most 5,000 samples per class;
+CASIA keeps its compression-normalization transform on for every split and uses
+all samples by default. Override `data.max_per_class` to cap a run (for example
+`--set data.max_per_class=200`). The cap is applied across splits while
+preserving each manifest split and keeping each group intact.
+
+The raw-pixel CIFAKE MLP baseline remains available and can also be run on CPU:
+
+```bash
+python -m ml.train.train --config ml/configs/experiments/cifake_mlp.yaml --device cpu
+```
+
+### Existing full-model trainer
+
+The original trainer remains available for full-model training and optional
+experiments. Its checkpoints continue to store the backbone name, class order
+and training resolution, so inference cannot silently use the wrong
+preprocessing.
 
 Optional experiments:
 
@@ -471,8 +531,8 @@ commands from a notebook cell.
 Being able to defend these is more valuable than a slightly higher accuracy:
 
 - **Transfer learning:** ImageNet features transfer well to texture/compression
-  artifacts; fine-tuning the full CNN beats training from scratch on small
-  datasets. `freeze_backbone` gives a linear-probe baseline.
+  artifacts. The light pipeline freezes the backbone and learns a compact ANN
+  head; the original trainer can still fine-tune the full CNN.
 - **Grouped stratified splits:** near-duplicate leakage is the most common
   silent inflation in media-forensics papers. `group_id` prevents it.
 - **Macro-F1 selection:** class imbalance means accuracy can hide a model that

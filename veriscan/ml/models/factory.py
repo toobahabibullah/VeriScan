@@ -61,13 +61,15 @@ def build_model(
     drop_rate: float = 0.0,
     drop_path_rate: float = 0.0,
     image_size: int = 224,
+    head_type: str = "linear",
+    head_hidden_dim: int = 256,
 ) -> nn.Module:
     """Create an MLP or timm backbone with a fresh classifier head."""
     if name.lower() == "mlp":
         return FlatMLP(image_size, num_classes, drop_rate)
 
     try:
-        return timm.create_model(
+        model = timm.create_model(
             name,
             pretrained=pretrained,
             num_classes=num_classes,
@@ -79,6 +81,22 @@ def build_model(
             f"Could not create timm model {name!r}. Check the name against "
             f"`timm.list_models()` and the pretrained weights download."
         ) from exc
+    if head_type == "mlp":
+        classifier = model.get_classifier()
+        input_dim = getattr(classifier, "in_features", None)
+        if not isinstance(input_dim, int) or not hasattr(model, "classifier"):
+            raise CheckpointError(
+                f"Model {name!r} cannot use the configured MLP classifier head."
+            )
+        model.classifier = nn.Sequential(
+            nn.Linear(input_dim, head_hidden_dim),
+            nn.ReLU(),
+            nn.Dropout(drop_rate),
+            nn.Linear(head_hidden_dim, num_classes),
+        )
+    elif head_type != "linear":
+        raise CheckpointError(f"Unsupported classifier head type: {head_type!r}")
+    return model
 
 
 def build_model_from_config(cfg: Config) -> nn.Module:
@@ -89,6 +107,8 @@ def build_model_from_config(cfg: Config) -> nn.Module:
         drop_rate=cfg.model.drop_rate,
         drop_path_rate=cfg.model.drop_path_rate,
         image_size=cfg.data.image_size,
+        head_type=cfg.model.head_type,
+        head_hidden_dim=cfg.model.head_hidden_dim,
     )
     if cfg.model.freeze_backbone:
         freeze_backbone(model)
@@ -128,6 +148,8 @@ def save_checkpoint(
         "image_size": cfg.data.image_size,
         "drop_rate": cfg.model.drop_rate,
         "drop_path_rate": cfg.model.drop_path_rate,
+        "head_type": cfg.model.head_type,
+        "head_hidden_dim": cfg.model.head_hidden_dim,
         "epoch": int(epoch),
         "metrics": metrics,
         "config": to_dict(cfg),
@@ -180,6 +202,8 @@ def load_checkpoint(path: str | Path, device: torch.device) -> LoadedModel:
         drop_rate=float(payload.get("drop_rate", 0.0)),
         drop_path_rate=float(payload.get("drop_path_rate", 0.0)),
         image_size=int(payload.get("image_size", 224)),
+        head_type=str(payload.get("head_type", "linear")),
+        head_hidden_dim=int(payload.get("head_hidden_dim", 256)),
     )
     try:
         model.load_state_dict(payload["state_dict"], strict=True)

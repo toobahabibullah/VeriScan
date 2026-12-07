@@ -15,6 +15,17 @@ const ACCEPTED_IMAGE_TYPES = new Set([
   "image/tiff",
 ]);
 
+const FALLBACK_LIMITATIONS = [
+  "These are screening estimates from independent classifiers, not proof of authenticity, origin, or tampering.",
+  "The AI-generated detector was trained on CIFAKE and the manipulation detector on CASIA 2.0; neither dataset represents every image source or manipulation type.",
+  "Softmax confidence is uncalibrated; treat it as a relative score, and read the full probability distribution.",
+  "Metadata (EXIF/XMP/text chunks) is trivially editable and often stripped by social platforms, so it can support but never establish a conclusion.",
+  "Each Grad-CAM highlights coarse regions that influenced its detector; neither is a pixel-accurate tampering mask.",
+  "Accuracy drops on generators, cameras, compression pipelines and editors that were not represented in the training data.",
+  "This version does not verify C2PA/Content Credentials or cryptographic provenance.",
+  "Do not use the output as the sole basis for accusations, moderation decisions, or legal conclusions. Pair it with provenance, source analysis and human review.",
+];
+
 export default function ScanWorkspace() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -82,113 +93,66 @@ export default function ScanWorkspace() {
   }, []);
 
   return (
-    <div className="flex flex-col gap-5">
-      {error ? (
-        <div
-          role="alert"
-          className="rounded-xl border border-red-400/30 bg-red-400/10 px-4 py-3 text-sm text-red-200"
-        >
-          {error}
+    <div className="workspace">
+      <details className="notice">
+        <summary>
+          <span>Research prototype · screening estimates only</span>
+        </summary>
+        <div className="notice-content">
+          <p>
+            <strong>Research prototype.</strong> VeriScan independently estimates whether an
+            image looks real or AI-generated, and whether it looks authentic or manipulated. It
+            cannot prove authenticity and must not be used as sole evidence.
+          </p>
+          {result ? <p>{result.disclaimer}</p> : null}
+          <ul>
+            {(result?.limitations ?? FALLBACK_LIMITATIONS).map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
         </div>
-      ) : null}
+      </details>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,360px)_minmax(0,1fr)]">
-        <UploadPanel
-          file={file}
-          previewUrl={previewUrl}
-          busy={busy}
-          onSelect={selectFile}
-          onAnalyze={analyze}
-          onClear={reset}
-        />
-
-        <div className="min-h-[440px]">
-          {busy ? (
-            <LoadingState />
-          ) : result ? (
-            <ResultView result={result} onReset={reset} />
-          ) : (
-            <EmptyState />
-          )}
-        </div>
-      </div>
+      {busy ? (
+        <LoadingState />
+      ) : result ? (
+        <ResultView result={result} onReset={reset} />
+      ) : (
+        <>
+          <UploadPanel
+            file={file}
+            previewUrl={previewUrl}
+            onSelect={selectFile}
+            onAnalyze={analyze}
+            onClear={reset}
+          />
+          {error ? (
+            <div className="error-box" role="alert">
+              <span>{error}</span>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={analyze}
+                disabled={!file}
+              >
+                Retry
+              </button>
+            </div>
+          ) : null}
+          <p className="how-line">
+            How it works: two independent models estimate AI generation and manipulation cues.
+          </p>
+        </>
+      )}
     </div>
   );
 }
 
 function LoadingState() {
   return (
-    <div className="flex h-full min-h-[440px] flex-col items-center justify-center gap-4 rounded-2xl border border-white/10 bg-white/[0.02] p-8 text-center">
-      <span className="h-10 w-10 animate-spin rounded-full border-2 border-slate-600 border-t-cyan-400" />
-      <div>
-        <p className="text-sm font-medium text-slate-200">Running forensic screening…</p>
-        <p className="mt-1 text-xs text-slate-500">
-          CNN inference, Grad-CAM and metadata extraction
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function EmptyState() {
-  return (
-    <div className="flex h-full min-h-[440px] flex-col justify-center gap-6 rounded-2xl border border-dashed border-white/10 bg-white/[0.02] p-8">
-      <div>
-        <p className="text-[11px] font-medium uppercase tracking-[0.22em] text-cyan-300/80">
-          How it works
-        </p>
-        <h2 className="mt-2 text-xl font-semibold text-white">
-          Two independent detectors
-        </h2>
-        <p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-400">
-          Upload an image to run a CIFAKE-trained AI-generated detector and a CASIA 2.0-trained
-          manipulation detector. Each returns its own probabilities and Grad-CAM heatmap,
-          alongside metadata and a downloadable report.
-        </p>
-      </div>
-
-      <ol className="grid gap-3 sm:grid-cols-3">
-        {[
-          {
-            step: "01",
-            title: "CNN classifier",
-            body: "CIFAKE-trained model distinguishes real from AI-generated images.",
-          },
-          {
-            step: "02",
-            title: "Grad-CAM",
-            body: "Each detector has its own heatmap showing influential image regions.",
-          },
-          {
-            step: "03",
-            title: "Metadata",
-            body: "EXIF/XMP/text fields are summarised as weak, editable indicators only.",
-          },
-        ].map((item) => (
-          <li
-            key={item.step}
-            className="rounded-xl border border-white/10 bg-white/[0.03] p-4"
-          >
-            <span className="font-mono text-[11px] text-cyan-300/70">{item.step}</span>
-            <p className="mt-1 text-sm font-medium text-slate-200">{item.title}</p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-500">{item.body}</p>
-          </li>
-        ))}
-      </ol>
-
-      <div className="flex flex-wrap gap-2 text-[11px]">
-        {[
-          ["AI-generated detector", "real / AI-generated"],
-          ["Manipulation detector", "authentic / manipulated"],
-        ].map(([detector, classes]) => (
-          <span
-            key={detector}
-            className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-slate-400"
-          >
-            {detector}: {classes}
-          </span>
-        ))}
-      </div>
+    <div className="loading-state" role="status" aria-live="polite">
+      <span className="spinner" aria-hidden="true" />
+      <span>Analyzing image...</span>
     </div>
   );
 }

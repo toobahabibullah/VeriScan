@@ -66,6 +66,7 @@ class DataConfig:
     image_size: int = 224
     class_names: tuple[str, ...] = ("real", "ai_generated")
     jpeg_recompression: bool = False
+    max_per_class: int = 0
     val_fraction: float = 0.15
     test_fraction: float = 0.15
     num_workers: int = 4
@@ -87,6 +88,8 @@ class ModelConfig:
     drop_rate: float = 0.2
     drop_path_rate: float = 0.1
     freeze_backbone: bool = False
+    head_type: str = "linear"
+    head_hidden_dim: int = 256
 
 
 @dataclass(frozen=True)
@@ -308,6 +311,8 @@ def _validate(cfg: Config) -> None:
         raise ConfigError(f"class_names must be unique: {data.class_names}")
     if data.image_size < 32:
         raise ConfigError("data.image_size must be >= 32")
+    if data.max_per_class < 0:
+        raise ConfigError("data.max_per_class must be >= 0 (0 means no limit)")
     if data.num_workers < 0:
         raise ConfigError("data.num_workers must be >= 0")
     for name in ("val_fraction", "test_fraction"):
@@ -331,6 +336,10 @@ def _validate(cfg: Config) -> None:
         raise ConfigError("train.class_weights must be one of: balanced, none")
     if train.warmup_epochs < 0 or train.early_stopping_patience < 0:
         raise ConfigError("warmup_epochs and early_stopping_patience must be >= 0")
+    if cfg.model.head_type not in {"linear", "mlp"}:
+        raise ConfigError("model.head_type must be one of: linear, mlp")
+    if cfg.model.head_hidden_dim < 1:
+        raise ConfigError("model.head_hidden_dim must be >= 1")
 
     if cfg.explain.method != "gradcam":
         raise ConfigError("explain.method must be 'gradcam' (only implemented method)")

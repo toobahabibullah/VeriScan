@@ -43,5 +43,13 @@ def get_inference_service() -> InferenceService:
             "ai_generated": settings.ai_threshold,
             "manipulated": settings.manip_threshold,
         },
+        pre_downscale_sizes={
+            "ai_generated": settings.ai_pre_downscale_size,
+            "manipulated": settings.manip_pre_downscale_size,
+        },
+        jpeg_recompression={
+            "ai_generated": settings.ai_jpeg_recompression,
+            "manipulated": settings.manip_jpeg_recompression,
+        },
         reports_dir=_resolve(reports_dir),
     )

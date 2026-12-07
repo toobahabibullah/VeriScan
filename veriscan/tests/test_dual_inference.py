@@ -333,14 +333,22 @@ def test_detector_above_threshold_keeps_predicted_class(
     service.shutdown()
 
 
-def test_detector_threshold_settings_default_and_environment_overrides(monkeypatch) -> None:
+def test_detector_settings_defaults_and_environment_overrides(monkeypatch) -> None:
     settings = Settings()
 
     assert settings.ai_threshold == 0.70
     assert settings.manip_threshold == 0.70
+    assert settings.ai_pre_downscale_size == 32
+    assert settings.manip_pre_downscale_size is None
+    assert settings.ai_jpeg_recompression is False
+    assert settings.manip_jpeg_recompression is True
 
     monkeypatch.setenv("VERISCAN_AI_THRESHOLD", "0.63")
     monkeypatch.setenv("VERISCAN_MANIP_THRESHOLD", "0.82")
+    monkeypatch.setenv("VERISCAN_AI_PRE_DOWNSCALE_SIZE", "48")
+    monkeypatch.setenv("VERISCAN_MANIP_JPEG_RECOMPRESSION", "false")
     configured = Settings()
     assert configured.ai_threshold == 0.63
     assert configured.manip_threshold == 0.82
+    assert configured.ai_pre_downscale_size == 48
+    assert configured.manip_jpeg_recompression is False

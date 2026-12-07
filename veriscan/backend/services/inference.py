@@ -12,13 +12,21 @@ from typing import Any
 from backend.services.limitations import DISCLAIMER, LIMITATIONS
 from ml.config import Config
 from ml.data.image import load_rgb, resize_longest_side
-from ml.data.transforms import build_eval_transform
+from ml.data.transforms import (
+    build_eval_transform,
+    build_feature_transform,
+    image_seed,
+)
 from ml.explain.gradcam import GradCAM, GradCAMError, resolve_target_layer
 from ml.explain.visualize import make_overlay, save_rgb
 from ml.models.factory import CheckpointError, LoadedModel, load_checkpoint
 from ml.utils.device import resolve_device
 
 LOGGER = logging.getLogger("veriscan.inference")
+DEFAULT_PRE_DOWNSCALE_SIZES: dict[str, int | None] = {
+    "ai_generated": 32,
+    "manipulated": None,
+}
 
 DETECTOR_CLASSES: dict[str, tuple[str, str]] = {
     "ai_generated": ("real", "ai_generated"),
@@ -64,11 +72,15 @@ class _Detector:
         config: Config,
         checkpoint: Path,
         threshold: float,
+        pre_downscale_size: int | None,
+        jpeg_recompression: bool,
     ) -> None:
         self.name = name
         self.config = config
         self.checkpoint = checkpoint
         self.threshold = threshold
+        self.pre_downscale_size = pre_downscale_size
+        self.jpeg_recompression = jpeg_recompression
         self.device = resolve_device(config.inference.device)
         self.loaded: LoadedModel | None = None
         self.gradcam: GradCAM | None = None
@@ -138,7 +150,18 @@ class _Detector:
             )
 
         with self._lock:
-            transform = build_eval_transform(loaded.image_size)
+            if self.jpeg_recompression:
+                transform = build_feature_transform(
+                    self.config.data,
+                    seed=image_seed(image_rgb),
+                    pre_downscale_size=self.pre_downscale_size,
+                    image_size=loaded.image_size,
+                )
+            else:
+                transform = build_eval_transform(
+                    loaded.image_size,
+                    pre_downscale_size=self.pre_downscale_size,
+                )
             tensor = transform(image=image_rgb)["image"].unsqueeze(0).to(self.device)
             result = gradcam(tensor)
             preview = resize_longest_side(image_rgb, 1200)
@@ -195,6 +218,8 @@ class InferenceService:
         checkpoints: dict[str, Path],
         thresholds: dict[str, float],
         reports_dir: Path,
+        pre_downscale_sizes: dict[str, int | None] | None = None,
+        jpeg_recompression: dict[str, bool] | None = None,
     ) -> None:
         expected_detectors = set(DETECTOR_CLASSES)
         if (
@@ -207,8 +232,34 @@ class InferenceService:
             )
         if any(not 0.0 <= threshold <= 1.0 for threshold in thresholds.values()):
             raise ValueError("Detector thresholds must be in [0, 1]")
+        if pre_downscale_sizes is None:
+            pre_downscale_sizes = DEFAULT_PRE_DOWNSCALE_SIZES
+        if jpeg_recompression is None:
+            jpeg_recompression = {
+                name: configs[name].data.jpeg_recompression
+                for name in DETECTOR_CLASSES
+            }
+        if (
+            set(pre_downscale_sizes) != expected_detectors
+            or set(jpeg_recompression) != expected_detectors
+        ):
+            raise ValueError(
+                f"Detector preprocessing options must be {list(DETECTOR_CLASSES)}"
+            )
+        if any(
+            size is not None and size < 1
+            for size in pre_downscale_sizes.values()
+        ):
+            raise ValueError("Pre-downscale sizes must be positive or None")
         self._detectors = {
-            name: _Detector(name, configs[name], checkpoints[name], thresholds[name])
+            name: _Detector(
+                name,
+                configs[name],
+                checkpoints[name],
+                thresholds[name],
+                pre_downscale_sizes[name],
+                jpeg_recompression[name],
+            )
             for name in DETECTOR_CLASSES
         }
         self._reports_dir = reports_dir

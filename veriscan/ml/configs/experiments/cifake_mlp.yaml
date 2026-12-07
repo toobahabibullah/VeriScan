@@ -20,3 +20,6 @@ model:
 train:
   run_name: cifake_mlp
   batch_size: 64
+
+inference:
+  device: cpu

@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     manip_config_path: Path = PROJECT_ROOT / "ml/configs/experiments/casia2_cnn.yaml"
     ai_checkpoint: Path | None = None
     manip_checkpoint: Path | None = None
+    ai_pre_downscale_size: int | None = Field(default=32, ge=1)
+    manip_pre_downscale_size: int | None = Field(default=None, ge=1)
+    ai_jpeg_recompression: bool = False
+    manip_jpeg_recompression: bool = True
     ai_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     manip_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     reports_dir: Path | None = None

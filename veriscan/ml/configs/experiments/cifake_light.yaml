@@ -1,0 +1,34 @@
+# Frozen ImageNet EfficientNet-B0 features and a CPU-trained ANN head.
+extends: ../base.yaml
+
+paths:
+  data_root: ml/data/raw/cifake
+  manifest: ml/data/manifests/cifake_light.csv
+
+data:
+  image_size: 224
+  class_names: [real, ai_generated]
+  max_per_class: 5000
+  jpeg_recompression: false
+  val_fraction: 0.15
+  test_fraction: 0.15
+  num_workers: 0
+  pin_memory: false
+
+model:
+  name: efficientnet_b0
+  pretrained: true
+  freeze_backbone: true
+  drop_rate: 0.3
+  drop_path_rate: 0.0
+  head_type: mlp
+  head_hidden_dim: 256
+
+train:
+  run_name: cifake_light
+  epochs: 20
+  batch_size: 256
+  lr: 0.001
+  weight_decay: 0.0001
+  class_weights: balanced
+  early_stopping_patience: 5
